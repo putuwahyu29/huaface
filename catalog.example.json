@@ -1,0 +1,52 @@
+{
+  "name": "Koleksi Watchface Huawei Saya",
+  "updatedAt": "2026-12-28",
+  "items": [
+    {
+      "id": "horizon-gt5",
+      "title": "Horizon Teal GT5",
+      "author": "Nama Anda",
+      "version": "1.0.0",
+      "screen": "HWHD09",
+      "models": [
+        "GT 5",
+        "GT 4",
+        "GT 3"
+      ],
+      "category": "Sport",
+      "sizeBytes": 1843200,
+      "previewUrl": "https://raw.githubusercontent.com/USERNAME/REPO/main/previews/horizon-gt5.jpg",
+      "downloadUrl": "https://raw.githubusercontent.com/USERNAME/REPO/main/faces/Horizon_Teal_GT5.hwt",
+      "description": "Deskripsi singkat watchface.",
+      "tags": [
+        "sport",
+        "amoled"
+      ],
+      "hasAod": true,
+      "sha256": "GANTI_DENGAN_SHA256_FILE_HWT_HEX_64_KARAKTER"
+    },
+    {
+      "id": "minimal-band10",
+      "title": "Minimal Band Dark",
+      "author": "Nama Anda",
+      "version": "1.1.0",
+      "screen": "HWHD07",
+      "models": [
+        "Band 8",
+        "Band 9",
+        "Band 10"
+      ],
+      "category": "Minimal",
+      "sizeBytes": 420000,
+      "previewUrl": "https://raw.githubusercontent.com/USERNAME/REPO/main/previews/minimal-band10.jpg",
+      "downloadUrl": "https://raw.githubusercontent.com/USERNAME/REPO/main/faces/Minimal_Band_Dark.hwt",
+      "description": "Deskripsi singkat watchface.",
+      "tags": [
+        "minimal",
+        "band"
+      ],
+      "hasAod": true,
+      "sha256": "GANTI_DENGAN_SHA256_FILE_HWT_HEX_64_KARAKTER"
+    }
+  ]
+}

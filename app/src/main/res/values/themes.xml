@@ -1,0 +1,35 @@
+<resources>
+    <style name="Theme.HuaFaceStudio" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E1116</item>
+    </style>
+
+    <!--
+      Tema modal bottom-sheet khusus HuaweiIdWebActivity: jendela transparan
+      sehingga aplikasi di belakangnya tetap terlihat di bawah lapisan dim
+      yang digambar activity sendiri. Activity tetap terisolasi di proses
+      :huawei_id (lihat AndroidManifest); tema ini hanya soal tampilan.
+    -->
+    <style name="Theme.HuaFaceStudio.HuaweiIdModal" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <!-- Dim digambar sendiri oleh activity (area gelap bisa diketuk = batal). -->
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@style/Animation.HuaFaceStudio.HuaweiIdModal</item>
+    </style>
+
+    <!--
+      Jendela hanya fade; kartu bottom-sheet-nya sendiri meluncur naik dari
+      bawah (animasi view di HuaweiIdWebActivity) agar lapisan dim tidak
+      ikut bergerak. Activity di belakang tidak dianimasikan.
+    -->
+    <style name="Animation.HuaFaceStudio.HuaweiIdModal" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/huawei_id_fade_in</item>
+        <item name="android:activityOpenExitAnimation">@null</item>
+        <item name="android:activityCloseEnterAnimation">@null</item>
+        <item name="android:activityCloseExitAnimation">@anim/huawei_id_fade_out</item>
+    </style>
+</resources>
