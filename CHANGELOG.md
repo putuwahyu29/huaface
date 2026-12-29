@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1 — BLE Attribute Fix, New Models, Replace Guide & Auto-Update
+- Fixed Android 14+ BLE write limit (`"value should not be longer than max length of an attribute value"`) by capping frames at `min(mtu - 3, 512)` bytes, reserving 8 bytes for `0x5A` framing/CRC, validating `onMtuChanged` status, and catching `IllegalArgumentException`.
+- Improved GATT status `147` recovery guidance, extended second `LinkParams` retry timeout to 10s, and added **Share Diagnostic Log** button on pairing failures.
+- Added **Watch GT 7 / GT 7 Pro** and **Watch Fit 5 / Fit 5 Pro** profiles (marked `UNTESTED` until verified on physical hardware).
+- Removed 17-digit restriction across auto-login (`HuaweiIdWebActivity`) and validation (`AccountIdDialog`) to accept `15–20` digits (including 19-digit IDs).
+- Added guided 3-step Replace Mode banner for FW 6.x / HOS 6 (with irreversible overwrite warning and advanced Install as New override).
+- Made locked Step 3 install button scroll directly back to Step 1 ("Pair First in Step 1 ↑").
+- Added silent automatic update check on app launch (12-hour throttle) with direct APK download dialog and homepage link (`https://huawrist.biz.id`) in About.
+
 ## [Unreleased] — Public Open-Source Standardization
 - Standardized repository name to `huaface` and updated in-app update checker URLs and tests.
 - Standardized copyright holder in `LICENSE` and app UI to **Agus Wahyu Dupayana (`@putuwahyu29`)**.

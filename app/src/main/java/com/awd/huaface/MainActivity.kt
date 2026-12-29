@@ -40,11 +40,15 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.awd.huaface.data.model.WatchfaceSourceType
+import com.awd.huaface.data.update.AppUpdateChecker
+import com.awd.huaface.data.update.UpdateCheckResult
 import com.awd.huaface.ui.AppTab
 import com.awd.huaface.ui.MainViewModel
 import com.awd.huaface.ui.i18n.AppLanguage
@@ -133,6 +137,66 @@ fun HuaFaceStudioApp(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val bleState by viewModel.bleState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var availableUpdate by remember { mutableStateOf<com.awd.huaface.data.update.AppReleaseInfo?>(null) }
+
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("huaface_update_prefs", android.content.Context.MODE_PRIVATE)
+        val lastCheck = prefs.getLong("last_auto_check_ms", 0L)
+        val now = System.currentTimeMillis()
+        if (now - lastCheck >= AppUpdateChecker.AUTO_CHECK_INTERVAL_MS) {
+            prefs.edit().putLong("last_auto_check_ms", now).apply()
+            val langCode = if (state.language == com.awd.huaface.ui.i18n.AppLanguage.EN) "en" else "id"
+            val result = AppUpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME, langCode)
+            if (result is UpdateCheckResult.UpdateAvailable) {
+                availableUpdate = result.release
+            }
+        }
+    }
+
+    val updateRelease = availableUpdate
+    if (updateRelease != null) {
+        val rel = updateRelease
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            title = { Text(tr("Pembaruan Tersedia (${rel.tagName})", "Update Available (${rel.tagName})")) },
+            text = {
+                Text(
+                    buildString {
+                        append(
+                            tr(
+                                "Versi baru HuaFace Studio (${rel.tagName}) tersedia. Saat ini Anda memakai v${BuildConfig.VERSION_NAME}.",
+                                "A new version of HuaFace Studio (${rel.tagName}) is available. You are on v${BuildConfig.VERSION_NAME}."
+                            )
+                        )
+                        if (rel.notes.isNotBlank()) {
+                            append("\n\n")
+                            append(rel.notes.take(400))
+                        }
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(rel.preferredDownloadUrl))
+                            )
+                        }
+                        availableUpdate = null
+                    }
+                ) {
+                    Text(tr("Unduh APK Terbaru", "Download Latest APK"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdate = null }) {
+                    Text(tr("Nanti", "Later"))
+                }
+            }
+        )
+    }
 
     if (state.showDevicePicker) {
         DevicePickerScreen(

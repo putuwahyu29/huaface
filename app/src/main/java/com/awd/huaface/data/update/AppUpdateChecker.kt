@@ -86,6 +86,8 @@ object AppUpdateChecker {
     const val REPO_OWNER = "putuwahyu29"
     const val REPO_NAME = "huaface"
     const val REPO_URL = "https://github.com/$REPO_OWNER/$REPO_NAME"
+    const val HOMEPAGE_URL = "https://huawrist.biz.id"
+    const val AUTO_CHECK_INTERVAL_MS = 12L * 60 * 60 * 1000
     const val RELEASES_URL = "$REPO_URL/releases"
     const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
     private const val MAX_RESPONSE_BYTES = 512 * 1024

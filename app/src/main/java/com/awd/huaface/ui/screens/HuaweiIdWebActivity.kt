@@ -443,13 +443,12 @@ class HuaweiIdWebActivity : Activity() {
     /**
      * Baca cookie domain Huawei dan ekstrak ID numerik terbaik.
      * Kandidat nama cookie: userId (utama), userid, user_id, uid,
-     * accountId, hwAccountId. Nilai harus murni digit; 17 digit diutamakan.
-     * Otomatis hanya menerima tepat 17 digit; tombol manual boleh 15–20
-     * digit dan pemanggil (dialog) akan meminta konfirmasi eksplisit.
+     * accountId, hwAccountId. Nilai harus murni digit 15–20 digit
+     * (misalnya 17 atau 19 digit), baik otomatis maupun manual.
      */
     private fun tryExtractAccountId(manual: Boolean) {
         val candidate = extractAccountIdFromCookies()
-        if (candidate == null || (!manual && candidate.length != 17)) {
+        if (candidate == null || candidate.length !in 15..20) {
             if (manual) {
                 statusText.maxLines = 4
                 statusText.text = tr(appLanguage,

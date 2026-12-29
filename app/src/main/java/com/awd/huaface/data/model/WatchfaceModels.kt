@@ -43,6 +43,19 @@ enum class WatchModel(
     val installTip: String,
     val supportLevel: SupportLevel = SupportLevel.LIKELY
 ) {
+    GT_7(
+        label = "Watch GT 7 / GT 7 Pro",
+        shortLabel = "GT 7",
+        family = WatchFamily.GT,
+        widthPx = 466,
+        heightPx = 466,
+        screenCode = "HWHD09",
+        screenShape = ScreenShape.ROUND,
+        bezelStyle = BezelStyle.OCTAGONAL,
+        needsAccountIdHint = true,
+        installTip = "Layar bulat 466×466 (asumsi kelas GT, belum teruji di jam fisik). Isi Account ID (15–20 digit) dan kirim log jika gagal pairing.",
+        supportLevel = SupportLevel.UNTESTED
+    ),
     GT_6(
         label = "Watch GT 6 / GT 6 Pro (41/46mm)",
         shortLabel = "GT 6",
@@ -66,7 +79,7 @@ enum class WatchModel(
         screenShape = ScreenShape.ROUND,
         bezelStyle = BezelStyle.OCTAGONAL,
         needsAccountIdHint = true,
-        installTip = "Tutup paksa Huawei Health sebelum menghubungkan. Jika gagal upload, isi Huawei Account ID (17 digit) lalu Pair ulang.",
+        installTip = "Tutup paksa Huawei Health sebelum menghubungkan. Jika gagal upload, isi Huawei Account ID (15–20 digit) lalu Pair ulang.",
         supportLevel = SupportLevel.TESTED
     ),
     GT_4(
@@ -129,6 +142,19 @@ enum class WatchModel(
         needsAccountIdHint = true,
         installTip = "Seri HarmonyOS penuh biasanya memakai mode paket utuh (otomatis dipilih oleh aplikasi)."
     ),
+    FIT_5_PRO(
+        label = "Watch Fit 5 / Fit 5 Pro",
+        shortLabel = "Fit 5 Pro",
+        family = WatchFamily.FIT,
+        widthPx = 408,
+        heightPx = 480,
+        screenCode = "HWHD13",
+        screenShape = ScreenShape.ROUNDED_SQUARE,
+        bezelStyle = BezelStyle.RECT_ALUMINUM,
+        needsAccountIdHint = true,
+        installTip = "Layar kotak 408×480 (asumsi seri Fit terbaru, belum teruji di jam fisik). Isi Account ID (15–20 digit) dan laporkan hasilnya.",
+        supportLevel = SupportLevel.UNTESTED
+    ),
     FIT_3_4(
         label = "Watch Fit 3 / Fit 4",
         shortLabel = "Fit 3/4",
@@ -175,7 +201,7 @@ enum class WatchModel(
         screenShape = ScreenShape.BAND_CAPSULE,
         bezelStyle = BezelStyle.BAND_SLIM,
         needsAccountIdHint = true,
-        installTip = "Layar 286×482 (HWHD14). Isi Huawei Account ID (17 digit) agar tidak muncul error 100004."
+        installTip = "Layar 286×482 (HWHD14). Isi Huawei Account ID (15–20 digit) agar tidak muncul error 100004."
     ),
     BAND_SERIES(
         label = "Huawei Band 6 / 7 / 8 / 9 / 10",
@@ -196,17 +222,19 @@ enum class WatchModel(
 
     val installTipEn: String
         get() = when (this) {
+            GT_7 -> "Round 466×466 screen (assumed GT-class resolution, not yet tested on a physical watch). Enter your Account ID (15–20 digits) and share logs if pairing fails."
             GT_6 -> "Round 466×466 screen (all GT 6 sizes). New model: not yet tested on a physical watch by the developer; enter your Account ID and report the result."
-            GT_5_PRO -> "Force-stop Huawei Health before connecting. If upload fails, enter your Huawei Account ID (17 digits) and pair again."
+            GT_5_PRO -> "Force-stop Huawei Health before connecting. If upload fails, enter your Huawei Account ID (15–20 digits) and pair again."
             GT_4 -> "Round 466×466 screen. Entering your Huawei Account ID is strongly recommended so the watch does not reject installs."
             GT_3 -> "Round 466×466 screen. Usually installs right after Bluetooth pairing, no factory reset needed."
             GT_2 -> "Round 454×454 screen. Use a GT 2-specific .hwt file (HWHD02) so nothing is cropped."
             GT_2_42 -> "Round 390×390 screen (HWHD01)."
             WATCH_SERIES -> "Full HarmonyOS series usually use whole-package mode (selected automatically by the app)."
+            FIT_5_PRO -> "Square 408×480 screen (assumed Fit-class resolution, not yet tested on a physical watch). Enter your Account ID (15–20 digits) and report the result."
             FIT_3_4 -> "Square 408×480 screen (HWHD13). Close Huawei Health and enter your Account ID if the watch asks."
             FIT_2 -> "Rectangular 336×480 screen (HWHD11)."
             FIT_1 -> "Rectangular 280×456 screen (HWHD06)."
-            BAND_11_SERIES -> "286×482 screen (HWHD14). Enter your Huawei Account ID (17 digits) to avoid error 100004."
+            BAND_11_SERIES -> "286×482 screen (HWHD14). Enter your Huawei Account ID (15–20 digits) to avoid error 100004."
             BAND_SERIES -> "194×368 screen (HWHD07). For Band 9/10, enter your Huawei Account ID to avoid error 100004."
         }
 

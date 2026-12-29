@@ -685,6 +685,24 @@ fun SettingsBottomSheet(
                             Text("GitHub")
                         }
                     }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdateChecker.HOMEPAGE_URL))
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("Website (huawrist.biz.id)", "Website (huawrist.biz.id)"))
+                    }
 
                     when (val result = updateResult) {
                         is UpdateCheckResult.UpdateAvailable -> {

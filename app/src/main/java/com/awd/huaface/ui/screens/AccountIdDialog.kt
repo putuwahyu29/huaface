@@ -52,17 +52,17 @@ import com.awd.huaface.ui.theme.AmberSecondary
 import com.awd.huaface.ui.theme.SuccessGreen
 
 /** Masalah format Huawei Account ID yang terlihat salah (untuk peringatan sebelum Pasang/Timpa). */
-enum class AccountIdIssue { EMPTY, NON_DIGIT, NOT_17_DIGITS }
+enum class AccountIdIssue { EMPTY, NON_DIGIT, INVALID_LENGTH }
 
 /**
- * Null bila Account ID terlihat benar (tepat 17 digit angka).
+ * Null bila Account ID terlihat benar (15–20 digit angka, misalnya 17 atau 19 digit).
  * Selain itu kembalikan jenis masalahnya; pemanggil menampilkan peringatan
  * tetapi tidak memblokir total (pengguna boleh lanjut tetap).
  */
 fun accountIdIssue(accountId: String): AccountIdIssue? = when {
     accountId.isBlank() -> AccountIdIssue.EMPTY
     accountId.any { !it.isDigit() } -> AccountIdIssue.NON_DIGIT
-    accountId.length != 17 -> AccountIdIssue.NOT_17_DIGITS
+    accountId.length !in 15..20 -> AccountIdIssue.INVALID_LENGTH
     else -> null
 }
 
@@ -76,9 +76,6 @@ fun AccountIdGuideDialog(
     val context = LocalContext.current
     var draft by remember(currentAccountId) { mutableStateOf(currentAccountId) }
     val digitsOnly = draft.filter { it.isDigit() }
-    val isExactly17 = digitsOnly.length == 17
-    // Tetap boleh disimpan pada 15-20 digit (tidak memblokir), tetapi diberi
-    // peringatan karena Account ID Huawei yang benar adalah 17 digit.
     val isValidLength = digitsOnly.length in 15..20
     val isSaved = currentAccountId.isNotBlank()
     // ID yang terlihat salah sumber menunggu konfirmasi eksplisit pengguna.
@@ -219,7 +216,7 @@ fun AccountIdGuideDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            tr("Cara menemukan Account ID (17 digit):", "How to find your Account ID (17 digits):"),
+                            tr("Cara menemukan Account ID (15–20 digit):", "How to find your Account ID (15–20 digits):"),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Text(
@@ -232,8 +229,8 @@ fun AccountIdGuideDialog(
                         )
                         Text(
                             tr(
-                                "2. Buka info akun / Developer Tools dan salin nilai userId (angka 17 digit).",
-                                "2. Open account info / Developer Tools and copy the userId value (17-digit number)."
+                                "2. Buka info akun / Developer Tools dan salin nilai userId (15–20 digit, mis. 17 atau 19).",
+                                "2. Open account info / Developer Tools and copy the userId value (15–20 digits, e.g. 17 or 19)."
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -292,7 +289,7 @@ fun AccountIdGuideDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     supportingText = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isExactly17) {
+                            if (isValidLength) {
                                 Icon(
                                     Icons.Rounded.CheckCircle,
                                     contentDescription = null,
@@ -301,7 +298,7 @@ fun AccountIdGuideDialog(
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
-                                    tr("Format benar (17 digit)", "Correct format (17 digits)"),
+                                    tr("Format benar (${digitsOnly.length} digit)", "Valid format (${digitsOnly.length} digits)"),
                                     color = SuccessGreen
                                 )
                             } else if (isValidLength) {
@@ -314,16 +311,16 @@ fun AccountIdGuideDialog(
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     tr(
-                                        "${digitsOnly.length} digit \u2014 Account ID Huawei biasanya tepat 17 digit, periksa lagi",
-                                        "${digitsOnly.length} digits \u2014 a Huawei Account ID is usually exactly 17 digits, please double-check"
+                                        "${digitsOnly.length} digit \u2014 Account ID Huawei umumnya 15–20 digit, periksa lagi",
+                                        "${digitsOnly.length} digits \u2014 a Huawei Account ID is usually 15–20 digits, please double-check"
                                     ),
                                     color = AmberSecondary
                                 )
                             } else {
                                 Text(
                                     tr(
-                                        "${digitsOnly.length}/17 digit (biasanya 17 angka)",
-                                        "${digitsOnly.length}/17 digits (usually 17 digits)"
+                                        "${digitsOnly.length} digit (15–20 angka)",
+                                        "${digitsOnly.length} digits (15–20 digits)"
                                     )
                                 )
                             }
@@ -381,12 +378,12 @@ fun AccountIdGuideDialog(
             text = {
                 Text(
                     tr(
-                        "ID yang akan disimpan ${suspiciousId.length} digit, sedangkan Huawei ID akun biasanya tepat 17 digit. " +
+                        "ID yang akan disimpan ${suspiciousId.length} digit, di luar rentang normal 15–20 digit. " +
                             "ID dari aplikasi Huawei Health berbeda dari Huawei ID akun dan tidak bisa dipakai di sini.\n\n" +
                             "Memakai ID yang salah bisa membuat jam meminta izin menghapus data. Bila permintaan itu muncul, " +
                             "JANGAN ketuk Ya \u2014 batalkan, hapus ID ini, dan periksa kembali ID akun Anda.\n\n" +
                             "Tetap simpan ID ini?",
-                        "The ID to save has ${suspiciousId.length} digits, while a Huawei account ID is usually exactly 17 digits. " +
+                        "The ID to save has ${suspiciousId.length} digits, outside the typical 15–20 digit range. " +
                             "An ID from the Huawei Health app is different from your Huawei account ID and cannot be used here.\n\n" +
                             "Using a wrong ID can make the watch ask for permission to erase data. If that prompt appears, " +
                             "do NOT tap Yes \u2014 cancel, remove this ID, and double-check your account ID.\n\n" +

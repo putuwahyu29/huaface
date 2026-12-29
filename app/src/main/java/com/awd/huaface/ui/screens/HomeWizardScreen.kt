@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,6 +63,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,6 +148,9 @@ fun HomeWizardScreen(
     var showAccountIdCard by remember { mutableStateOf(false) }
     var showAllWatchFaces by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val wizardScope = rememberCoroutineScope()
+    var overrideInstallNew by remember { mutableStateOf(false) }
     var showResetPairingConfirm by remember { mutableStateOf(false) }
     var pendingActivateFace by remember { mutableStateOf<WatchFaceProtocol.InstalledWatchFace?>(null) }
     var pendingReplaceFace by remember { mutableStateOf<WatchFaceProtocol.InstalledWatchFace?>(null) }
@@ -245,6 +251,7 @@ fun HomeWizardScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -433,6 +440,40 @@ fun HomeWizardScreen(
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
+                if (bleState.stage == BlePairingStage.FAILED && bleState.logs.isNotEmpty()) {
+                    val shareChooserTitle = tr("Bagikan log diagnostik", "Share diagnostic log")
+                    TextButton(
+                        onClick = {
+                            val header = buildString {
+                                appendLine("HuaFace Diagnostic Log")
+                                appendLine("Model: ${state.selectedModel.label} (${bleState.deviceModelName ?: "unknown"})")
+                                appendLine("Firmware: ${bleState.firmwareVersion ?: "unknown"}")
+                                appendLine("MTU: ${bleState.mtuNegotiated}")
+                                appendLine("Stage: ${bleState.stage}")
+                                appendLine("---")
+                                bleState.logs.takeLast(80).forEach { entry ->
+                                    appendLine("[${entry.timeLabel}] ${entry.message}")
+                                }
+                            }
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "HuaFace BLE Diagnostic Log")
+                                putExtra(Intent.EXTRA_TEXT, header)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(shareIntent, shareChooserTitle)
+                                )
+                            }
+                        },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(
+                            text = tr("Bagikan Log Diagnostik", "Share Diagnostic Log"),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
 
                 if (isBusyPairing) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -882,9 +923,70 @@ fun HomeWizardScreen(
                         Text(bleState.lastUploadError, style = MaterialTheme.typography.bodyMedium, color = ErrorRed)
                     }
 
-                    val canInstall = isPaired && !bleState.isUploading && (activeCompat?.isCompatible == true)
+                    val needsReplaceGuide = isPaired && bleState.prefersReplaceMode
+                    if (needsReplaceGuide) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = tr(
+                                        "FW 6.x / HOS 6: Disarankan Mode Timpa (Replace)",
+                                        "FW 6.x / HOS 6: Replace Mode Recommended"
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = tr(
+                                        "1) Unduh 1 watchface gratis dari aplikasi resmi jam terlebih dahulu.\n" +
+                                            "2) Pilih face tersebut di daftar jam di bawah lalu ketuk Timpa.\n" +
+                                            "3) Sambungkan ulang bila perlu setelah selesai.\n" +
+                                            "Peringatan: face yang ditimpa tidak bisa dipulihkan langsung dari HuaFace.",
+                                        "1) Download a free watch face in your watch's official app first.\n" +
+                                            "2) Select it in the watch list below and tap Overwrite.\n" +
+                                            "3) Reconnect afterward if needed.\n" +
+                                            "Warning: overwritten faces cannot be restored directly from HuaFace."
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                TextButton(
+                                    onClick = { overrideInstallNew = !overrideInstallNew },
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text(
+                                        text = if (overrideInstallNew) {
+                                            tr("Sembunyikan opsi Install Baru (lanjutan)", "Hide Install as New override (advanced)")
+                                        } else {
+                                            tr("Tetap coba Install Baru (lanjutan)", "Try Install as New anyway (advanced)")
+                                        },
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val installNewBlockedByFw = needsReplaceGuide && !overrideInstallNew
+                    val canInstall = if (!isPaired) {
+                        true
+                    } else {
+                        !bleState.isUploading && !installNewBlockedByFw && (activeCompat?.isCompatible == true)
+                    }
                     Button(
-                        onClick = { requestInstall(activeItem, null) },
+                        onClick = {
+                            if (!isPaired) {
+                                wizardScope.launch { listState.animateScrollToItem(0) }
+                            } else {
+                                requestInstall(activeItem, null)
+                            }
+                        },
                         enabled = canInstall,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -895,7 +997,8 @@ fun HomeWizardScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = when {
-                                !isPaired -> tr("Selesaikan Langkah 1 Dulu", "Complete Step 1 First")
+                                !isPaired -> tr("Pair Dulu di Langkah 1 ↑", "Pair First in Step 1 ↑")
+                                installNewBlockedByFw -> tr("Gunakan Mode Timpa di Bawah", "Use Replace Mode Below")
                                 activeCompat?.isCompatible == false -> tr(
                                     "Watchface Tidak Cocok dengan Jam",
                                     "Watchface Not Compatible with Watch"
@@ -1165,8 +1268,8 @@ fun HomeWizardScreen(
                         "Huawei Account ID belum terisi, padahal disarankan untuk ${state.selectedModel.shortLabel}."
                     AccountIdIssue.NON_DIGIT ->
                         "Huawei Account ID tersimpan mengandung karakter bukan digit."
-                    AccountIdIssue.NOT_17_DIGITS ->
-                        "Huawei Account ID tersimpan ${bleState.huaweiAccountId.length} digit, padahal biasanya tepat 17 digit."
+                    AccountIdIssue.INVALID_LENGTH ->
+                        "Huawei Account ID tersimpan ${bleState.huaweiAccountId.length} digit, di luar rentang normal 15–20 digit."
                     null -> ""
                 }
                 val reasonEn = when (issue) {
@@ -1174,8 +1277,8 @@ fun HomeWizardScreen(
                         "No Huawei Account ID is saved, although it is recommended for ${state.selectedModel.shortLabel}."
                     AccountIdIssue.NON_DIGIT ->
                         "The saved Huawei Account ID contains non-digit characters."
-                    AccountIdIssue.NOT_17_DIGITS ->
-                        "The saved Huawei Account ID has ${bleState.huaweiAccountId.length} digits, although it is usually exactly 17 digits."
+                    AccountIdIssue.INVALID_LENGTH ->
+                        "The saved Huawei Account ID has ${bleState.huaweiAccountId.length} digits, outside the typical 15–20 digit range."
                     null -> ""
                 }
                 val actionId = if (targetName != null) {

@@ -1011,8 +1011,8 @@ class HuaweiBleClient(private val context: Context) {
                 }
                 val friendlyNote = when (status) {
                     147 -> t(
-                        "Timeout koneksi (kode 147). Pastikan: (1) Paksa Berhenti Huawei Health, (2) Matikan lalu nyalakan ulang Bluetooth di HP, (3) Dekatkan jam & nyalakan layarnya.",
-                        "Connection timeout (code 147). Make sure to: (1) Force Stop Huawei Health, (2) turn Bluetooth off and back on on your phone, (3) bring the watch close and wake its screen."
+                        "Timeout koneksi GATT (kode 147 — sering terjadi di HP Honor/penghemat daya agresif). Pastikan: (1) Paksa Berhenti Huawei Health, (2) Nonaktifkan optimasi baterai untuk HuaFace, (3) Matikan lalu nyalakan ulang Bluetooth, (4) Dekatkan jam & nyalakan layarnya. Jika masih gagal, ketuk Bagikan Log.",
+                        "GATT connection timeout (code 147 — common on Honor phones or aggressive power saving). Make sure to: (1) Force Stop Huawei Health, (2) disable battery optimization for HuaFace, (3) toggle Bluetooth off and back on, (4) keep the watch close and awake. If it keeps failing, tap Share Log."
                     )
                     133 -> t(
                         "Gagal terhubung (kode 133). Paksa Berhenti Huawei Health, matikan-nyalakan Bluetooth, lalu coba lagi.",
@@ -1041,8 +1041,14 @@ class HuaweiBleClient(private val context: Context) {
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-            log(t("MTU dinegosiasikan: $mtu byte (status=$status)", "MTU negotiated: $mtu bytes (status=$status)"))
-            _state.update { it.copy(mtuNegotiated = mtu) }
+            val effectiveMtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) mtu else 23
+            log(
+                t(
+                    "MTU dinegosiasikan: $mtu byte (status=$status, dipakai=$effectiveMtu byte)",
+                    "MTU negotiated: $mtu bytes (status=$status, effective=$effectiveMtu bytes)"
+                )
+            )
+            _state.update { it.copy(mtuNegotiated = effectiveMtu) }
             gatt.discoverServices()
         }
 
@@ -1213,7 +1219,19 @@ class HuaweiBleClient(private val context: Context) {
             }
             return
         }
-        writeQueue.addAll(frames)
+        val maxChunk = maxBleAttributePayload()
+        for (frame in frames) {
+            if (frame.size <= maxChunk) {
+                writeQueue.add(frame)
+            } else {
+                var offset = 0
+                while (offset < frame.size) {
+                    val end = minOf(offset + maxChunk, frame.size)
+                    writeQueue.add(frame.copyOfRange(offset, end))
+                    offset = end
+                }
+            }
+        }
         drainWriteQueue()
     }
 
@@ -1226,23 +1244,29 @@ class HuaweiBleClient(private val context: Context) {
             isWriting.set(false)
             return
         }
-        val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Samakan dengan WatchShutter yang terbukti pairing Band 10:
-            // tulis BLE dengan respons (WRITE_TYPE_DEFAULT) bila
-            // karakteristik mendukungnya; frame slice HiChain yang
-            // berurutan tidak boleh hilang diam-diam di jalur
-            // no-response. No-response hanya bila itu satu-satunya opsi.
-            val type = if (wc.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) {
-                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        val started = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val type = if (wc.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) {
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                } else {
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                }
+                g.writeCharacteristic(wc, next, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS
             } else {
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                @Suppress("DEPRECATION")
+                wc.value = next
+                @Suppress("DEPRECATION")
+                g.writeCharacteristic(wc)
             }
-            g.writeCharacteristic(wc, next, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS
-        } else {
-            @Suppress("DEPRECATION")
-            wc.value = next
-            @Suppress("DEPRECATION")
-            g.writeCharacteristic(wc)
+        } catch (e: IllegalArgumentException) {
+            log(
+                t(
+                    "Frame BLE ditolak stack Android (${next.size}B, MTU=${_state.value.mtuNegotiated}): ${e.message}",
+                    "BLE frame rejected by Android stack (${next.size}B, MTU=${_state.value.mtuNegotiated}): ${e.message}"
+                ),
+                isError = true
+            )
+            false
         }
         if (!started) {
             isWriting.set(false)
@@ -1253,9 +1277,13 @@ class HuaweiBleClient(private val context: Context) {
         }
     }
 
+    private fun maxBleAttributePayload(): Int =
+        minOf((_state.value.mtuNegotiated - 3).coerceAtLeast(20), 512)
+
     private fun effectiveSliceSize(): Int {
-        val maxMtuPayload = (_state.value.mtuNegotiated - 3).coerceAtLeast(20)
-        return minOf(linkInfo?.sliceSize ?: 0xF4, maxMtuPayload)
+        // Reserve 8 bytes for 0x5A framing/CRC so each BLE write stays <= max attribute length.
+        val maxFramedPayload = (maxBleAttributePayload() - 8).coerceAtLeast(20)
+        return minOf(linkInfo?.sliceSize ?: 0xF4, maxFramedPayload)
     }
 
     private fun encryptRaw(bytes: ByteArray): ByteArray {
@@ -1453,7 +1481,7 @@ class HuaweiBleClient(private val context: Context) {
                     delay(600)
                     requestPacket(
                         LinkParams.SERVICE_ID, LinkParams.COMMAND_ID, LinkParams.request(),
-                        encrypted = false, timeoutMs = 8_000L,
+                        encrypted = false, timeoutMs = 10_000L,
                         stageLabel = t(
                             "LinkParams percobaan ke-2 (parameter link 0x01/0x01)",
                             "LinkParams attempt 2 (link parameters 0x01/0x01)"

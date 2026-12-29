@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/Platform-Android-green?style=flat-square&logo=android" alt="Platform">
   <img src="https://img.shields.io/badge/Language-Kotlin-purple?style=flat-square&logo=kotlin" alt="Kotlin">
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-blue?style=flat-square&logo=jetpackcompose" alt="Jetpack Compose">
-  <img src="https://img.shields.io/badge/Versi-v1.0.0-0ea5e9?style=flat-square" alt="Versi">
+  <img src="https://img.shields.io/badge/Versi-v1.0.1-0ea5e9?style=flat-square" alt="Versi">
 </p>
 
 **HuaFace Studio** adalah aplikasi Android open-source untuk mengelola, mengedit, mem-preview, dan memasang watchface `.hwt` ke jam tangan & band **Huawei / Honor** secara langsung melalui Bluetooth.
