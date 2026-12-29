@@ -257,4 +257,25 @@ class HuaweiProtocolTest {
         assertEquals("32896", err!!.groupErrorCode)
         assertTrue(err.message!!.contains("Reset Kunci Pairing Jam Ini"))
     }
+
+    @Test
+    fun packetParser_resyncsAfterBadMagicAndReportsDiagnostics() {
+        val valid = HuaweiPacket.serialize(0x01, 0x01, HuaweiTLV().withByte(0x01, 0x02).serialize())
+        val junk = "8{\"test\"}".toByteArray(Charsets.US_ASCII)
+        val combined = junk + valid
+
+        val results = HuaweiPacketParser().feed(combined)
+        assertEquals(2, results.size)
+
+        val err = results[0].exceptionOrNull() as? HuaweiProtocolException.BadMagic
+        assertNotNull(err)
+        assertEquals(0x38, err!!.actual)
+        assertTrue(err.message!!.contains("hex=38"))
+        assertTrue(err.message!!.contains("resync=0x5A@${junk.size}"))
+
+        val pkt = results[1].getOrThrow()
+        assertEquals(0x01, pkt.serviceId)
+        assertEquals(0x01, pkt.commandId)
+        assertEquals(2, pkt.tlv?.int(0x01))
+    }
 }

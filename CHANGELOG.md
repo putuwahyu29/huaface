@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2 — BLE Stability, 0x5A Resync & Diagnostics
+- Ignored stale `BluetoothGattCallback` events from replaced connections to avoid spurious `status=133` disconnects.
+- Added a 10-second fallback after `requestMtu(517)` so service discovery still proceeds if `onMtuChanged` never arrives.
+- Kept `TRANSPORT_LE` on retry for BLE-only Band series devices.
+- Added `0x5A` packet resync and redacted hex/ASCII/size diagnostics on `BadMagic` errors so unexpected responses (e.g. `0x38` on Band 11 Pro) appear clearly in shared logs.
+- Skipped sending empty `0x1A/0x05` (`0x00`) account setup when no Huawei Account ID is configured, reducing the risk of triggering a reset prompt on devices already bound to Huawei Health.
+
 ## 1.0.1 — BLE Attribute Fix, New Models, Replace Guide & Auto-Update
 - Fixed Android 14+ BLE write limit (`"value should not be longer than max length of an attribute value"`) by capping frames at `min(mtu - 3, 512)` bytes, reserving 8 bytes for `0x5A` framing/CRC, validating `onMtuChanged` status, and catching `IllegalArgumentException`.
 - Improved GATT status `147` recovery guidance, extended second `LinkParams` retry timeout to 10s, and added **Share Diagnostic Log** button on pairing failures.

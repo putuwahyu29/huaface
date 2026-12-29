@@ -253,6 +253,7 @@ class HuaweiBleClient(private val context: Context) {
     @Volatile private var writeChar: BluetoothGattCharacteristic? = null
     @Volatile private var notifyChar: BluetoothGattCharacteristic? = null
     private var scanJob: Job? = null
+    private var mtuFallbackJob: Job? = null
     @Volatile private var linkInfo: LinkInfo? = null
     @Volatile private var sessionKey: ByteArray? = null
     private val liteCounterLock = Any()
@@ -739,7 +740,7 @@ class HuaweiBleClient(private val context: Context) {
                     "Connecting BLE GATT to ${device.name} (${leTarget.address})..."
                 )
             )
-            val transport = if (isRetry) BluetoothDevice.TRANSPORT_AUTO else BluetoothDevice.TRANSPORT_LE
+            val transport = if (isRetry && !isBleOnlyBand) BluetoothDevice.TRANSPORT_AUTO else BluetoothDevice.TRANSPORT_LE
             gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && transport == BluetoothDevice.TRANSPORT_LE) {
                 leTarget.connectGatt(context, false, gattCallback, transport, BluetoothDevice.PHY_LE_1M_MASK)
             } else {
@@ -960,6 +961,12 @@ class HuaweiBleClient(private val context: Context) {
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (gatt !== this@HuaweiBleClient.gatt) {
+                if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    try { gatt.close() } catch (_: Exception) {}
+                }
+                return
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 log(
                     t(
@@ -967,10 +974,26 @@ class HuaweiBleClient(private val context: Context) {
                         "GATT connected (status=$status). Requesting MTU 517..."
                     )
                 )
+                mtuFallbackJob?.cancel()
                 if (!gatt.requestMtu(517)) {
                     gatt.discoverServices()
+                } else {
+                    mtuFallbackJob = scope.launch {
+                        delay(10_000L)
+                        if (this@HuaweiBleClient.gatt === gatt && writeChar == null) {
+                            log(
+                                t(
+                                    "Callback MTU tidak datang dalam 10 dtk — lanjut mencari layanan GATT...",
+                                    "MTU callback did not arrive within 10s — proceeding to GATT service discovery..."
+                                )
+                            )
+                            try { gatt.discoverServices() } catch (_: Exception) {}
+                        }
+                    }
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                mtuFallbackJob?.cancel()
+                mtuFallbackJob = null
                 channelOpen = false
                 log(
                     t("GATT terputus (status=$status).", "GATT disconnected (status=$status)."),
@@ -982,10 +1005,11 @@ class HuaweiBleClient(private val context: Context) {
                 val retryTarget = lastConnectDevice
                 if ((status == 133 || status == 147) && retryTarget != null && !retriedGatt133) {
                     retriedGatt133 = true
+                    val isBand = isLikelyBleOnlyBand(retryTarget.name)
                     log(
                         t(
-                            "Status $status terdeteksi — mencoba ulang koneksi otomatis (TRANSPORT_AUTO)...",
-                            "Status $status detected — retrying the connection automatically (TRANSPORT_AUTO)..."
+                            "Status $status terdeteksi — mencoba ulang koneksi otomatis (${if (isBand) "TRANSPORT_LE" else "TRANSPORT_AUTO"})...",
+                            "Status $status detected — retrying the connection automatically (${if (isBand) "TRANSPORT_LE" else "TRANSPORT_AUTO"})..."
                         )
                     )
                     try {
@@ -1041,6 +1065,9 @@ class HuaweiBleClient(private val context: Context) {
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (gatt !== this@HuaweiBleClient.gatt) return
+            mtuFallbackJob?.cancel()
+            mtuFallbackJob = null
             val effectiveMtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) mtu else 23
             log(
                 t(
@@ -1053,6 +1080,7 @@ class HuaweiBleClient(private val context: Context) {
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (gatt !== this@HuaweiBleClient.gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 log(
                     t(
@@ -1125,6 +1153,7 @@ class HuaweiBleClient(private val context: Context) {
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (gatt !== this@HuaweiBleClient.gatt) return
             if (descriptor.uuid == HuaweiBleUUIDs.CCCD && status == BluetoothGatt.GATT_SUCCESS) {
                 onChannelReady()
             } else {
@@ -1139,6 +1168,7 @@ class HuaweiBleClient(private val context: Context) {
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if (gatt !== this@HuaweiBleClient.gatt) return
             isWriting.set(false)
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 log("Write FE01 error status=$status", isError = true)
@@ -1148,6 +1178,7 @@ class HuaweiBleClient(private val context: Context) {
 
         @Deprecated("Legacy API < 33")
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (gatt !== this@HuaweiBleClient.gatt) return
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
             handleIncomingBytes(value)
@@ -1158,6 +1189,7 @@ class HuaweiBleClient(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
+            if (gatt !== this@HuaweiBleClient.gatt) return
             handleIncomingBytes(value)
         }
     }
@@ -2089,26 +2121,36 @@ class HuaweiBleClient(private val context: Context) {
         val diffAccount = PairingSetupBuilder.hasCapability(expandCaps, PairingSetupBuilder.CAP_DIFF_ACCOUNT_PAIRING)
         val multiDevice = PairingSetupBuilder.hasCapability(expandCaps, PairingSetupBuilder.CAP_MULTI_DEVICE)
 
-        // 4) SendExtendedAccountToDevice (0x1A/0x05)
+        // 4) SendExtendedAccountToDevice (0x1A/0x05) — only send when a valid Account ID is configured;
+        // sending empty 0x00 on watches already bound to Huawei Health can trigger a reset prompt.
         if (hasCmd(PairingSetupBuilder.SERVICE_ACCOUNT, PairingSetupBuilder.CMD_EXTENDED_ACCOUNT)) {
-            try {
-                val accTlv = PairingSetupBuilder.extendedAccountTlv(_state.value.huaweiAccountId, diffAccount)
-                requestPacket(
-                    PairingSetupBuilder.SERVICE_ACCOUNT,
-                    PairingSetupBuilder.CMD_EXTENDED_ACCOUNT,
-                    accTlv,
-                    sliced = true,
-                    timeoutMs = 6_000L
-                )
-                val idSet = PairingSetupBuilder.normalizeAccountId(_state.value.huaweiAccountId) != null
+            val normalizedAccountId = PairingSetupBuilder.normalizeAccountId(_state.value.huaweiAccountId)
+            if (normalizedAccountId == null) {
                 log(
                     t(
-                        "Setup: Account ID ${if (idSet) "dikirim" else "kosong (0x00)"}, diffAccount=$diffAccount",
-                        "Setup: Account ID ${if (idSet) "sent" else "empty (0x00)"}, diffAccount=$diffAccount"
+                        "Setup: Account ID kosong — melewati 0x1A/0x05 agar tidak memicu reset di jam.",
+                        "Setup: Account ID is empty — skipping 0x1A/0x05 to avoid triggering a reset prompt on the watch."
                     )
                 )
-            } catch (e: Exception) {
-                log(t("Setup Account ID dilewati: ${e.message}", "Account ID setup skipped: ${e.message}"))
+            } else {
+                try {
+                    val accTlv = PairingSetupBuilder.extendedAccountTlv(normalizedAccountId, diffAccount)
+                    requestPacket(
+                        PairingSetupBuilder.SERVICE_ACCOUNT,
+                        PairingSetupBuilder.CMD_EXTENDED_ACCOUNT,
+                        accTlv,
+                        sliced = true,
+                        timeoutMs = 6_000L
+                    )
+                    log(
+                        t(
+                            "Setup: Account ID dikirim (${normalizedAccountId.length} digit), diffAccount=$diffAccount",
+                            "Setup: Account ID sent (${normalizedAccountId.length} digits), diffAccount=$diffAccount"
+                        )
+                    )
+                } catch (e: Exception) {
+                    log(t("Setup Account ID dilewati: ${e.message}", "Account ID setup skipped: ${e.message}"))
+                }
             }
         }
 

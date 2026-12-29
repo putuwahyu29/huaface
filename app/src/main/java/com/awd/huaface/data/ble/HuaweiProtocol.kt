@@ -30,7 +30,13 @@ object HuaweiBleUUIDs {
 }
 
 sealed class HuaweiProtocolException(message: String) : Exception(message) {
-    class BadMagic(val actual: Int) : HuaweiProtocolException("Bad magic byte: 0x${actual.toString(16).uppercase()} (expected 0x5A)")
+    class BadMagic(
+        val actual: Int,
+        val detail: String = ""
+    ) : HuaweiProtocolException(
+        "Bad magic byte: 0x${actual.toString(16).uppercase()} (expected 0x5A)" +
+            if (detail.isNotEmpty()) " [$detail]" else ""
+    )
     class BadLength(val length: Int) : HuaweiProtocolException("Bad packet length: $length")
     class BadChecksum(val expected: Int, val actual: Int) :
         HuaweiProtocolException("Bad CRC16: expected 0x${expected.toString(16).uppercase()}, got 0x${actual.toString(16).uppercase()}")
@@ -312,9 +318,25 @@ class HuaweiPacketParser {
         while (cursor < buffer.size) {
             val magic = buffer[cursor].toInt() and 0xFF
             if (magic != HuaweiPacket.MAGIC) {
-                results.add(Result.failure(HuaweiProtocolException.BadMagic(magic)))
+                val nextMagic = (cursor until buffer.size).firstOrNull {
+                    (buffer[it].toInt() and 0xFF) == HuaweiPacket.MAGIC
+                } ?: buffer.size
+                val skipped = nextMagic - cursor
+                val previewEnd = minOf(nextMagic, cursor + 32)
+                val preview = buffer.copyOfRange(cursor, previewEnd)
+                val hex = preview.joinToString("") { "%02X".format(it) }
+                val ascii = preview.map { b ->
+                    val c = b.toInt() and 0xFF
+                    if (c in 0x20..0x7E) c.toChar() else '.'
+                }.joinToString("")
+                val detail = "chunk=${chunk.size}B skipped=${skipped}B sliceBuf=${sliceBuffer.size()}B " +
+                    "resync=${if (nextMagic < buffer.size) "0x5A@$nextMagic" else "none"} " +
+                    "hex=$hex ascii=\"$ascii\""
+                results.add(Result.failure(HuaweiProtocolException.BadMagic(magic, detail)))
                 sliceBuffer.reset()
-                return results
+                cursor = nextMagic
+                if (cursor >= buffer.size) return results
+                continue
             }
             if (buffer.size - cursor < 3) break
 
