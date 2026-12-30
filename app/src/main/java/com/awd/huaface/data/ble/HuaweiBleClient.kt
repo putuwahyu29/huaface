@@ -17,6 +17,8 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelUuid
 import java.io.IOException
 import androidx.core.content.ContextCompat
@@ -45,6 +47,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -253,7 +256,17 @@ class HuaweiBleClient(private val context: Context) {
     @Volatile private var writeChar: BluetoothGattCharacteristic? = null
     @Volatile private var notifyChar: BluetoothGattCharacteristic? = null
     private var scanJob: Job? = null
+    private var connectJob: Job? = null
     private var mtuFallbackJob: Job? = null
+    private var discoveryJob: Job? = null
+    private var discoveryTimeoutJob: Job? = null
+    private var cccdTimeoutJob: Job? = null
+    private var writeTimeoutJob: Job? = null
+    private val discoveryStarted = AtomicBoolean(false)
+    private val serviceRefreshTried = AtomicBoolean(false)
+    private val cachedScannedDevices = ConcurrentHashMap<String, Pair<BluetoothDevice, Long>>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var connectStartedAtMs = 0L
     @Volatile private var linkInfo: LinkInfo? = null
     @Volatile private var sessionKey: ByteArray? = null
     private val liteCounterLock = Any()
@@ -274,7 +287,7 @@ class HuaweiBleClient(private val context: Context) {
         val ts = timeFmt.get()?.format(Date()) ?: "00:00:00"
         val entry = BleLogEntry(ts, message, isError)
         _state.update { s ->
-            s.copy(logs = (s.logs + entry).takeLast(80))
+            s.copy(logs = (s.logs + entry).takeLast(150))
         }
     }
 
@@ -459,8 +472,12 @@ class HuaweiBleClient(private val context: Context) {
         freshPairingTried = false
         channelReconnects = 0
         _state.update { it.copy(rebindConfirmationRequired = false, rebindReason = null) }
-        if (channelOpen) startPairing()
-        else lastConnectDevice?.let { connect(it, isRetry = true) }
+        val target = lastConnectDevice
+        if (target != null) {
+            connect(target, isRetry = true)
+        } else if (channelOpen) {
+            startPairing()
+        }
     }
 
     /** Pengguna membatalkan dialog rebind; tidak ada yang diubah di jam/band. */
@@ -550,6 +567,7 @@ class HuaweiBleClient(private val context: Context) {
             val name = result.scanRecord?.deviceName ?: device.name ?: t("Perangkat BLE", "BLE Device")
             val uuids = result.scanRecord?.serviceUuids.orEmpty().map { it.uuid }
             val hasFe86 = uuids.any { it == HuaweiBleUUIDs.SERVICE } || looksLikeHuaweiName(name)
+            cachedScannedDevices[device.address.uppercase(Locale.US)] = device to System.currentTimeMillis()
             val entry = BleWatchDevice(
                 address = device.address,
                 name = name,
@@ -592,6 +610,10 @@ class HuaweiBleClient(private val context: Context) {
             return
         }
         stopScan()
+        if (!isPaired) {
+            connectJob?.cancel()
+            connectJob = null
+        }
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
             _state.update {
@@ -642,8 +664,38 @@ class HuaweiBleClient(private val context: Context) {
         }
     }
 
+    private fun bondStateLabel(state: Int): String = when (state) {
+        BluetoothDevice.BOND_BONDED -> "BONDED"
+        BluetoothDevice.BOND_BONDING -> "BONDING"
+        BluetoothDevice.BOND_NONE -> "NONE"
+        else -> "UNKNOWN($state)"
+    }
+
+    private fun deviceTypeLabel(type: Int): String = when (type) {
+        BluetoothDevice.DEVICE_TYPE_LE -> "LE"
+        BluetoothDevice.DEVICE_TYPE_CLASSIC -> "CLASSIC"
+        BluetoothDevice.DEVICE_TYPE_DUAL -> "DUAL"
+        else -> "UNKNOWN($type)"
+    }
+
+    private fun isConnectedInOsGatt(address: String): Boolean = try {
+        bluetoothManager?.getConnectedDevices(BluetoothProfile.GATT)
+            ?.any { it.address.equals(address, ignoreCase = true) } == true
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun refreshGattCache(target: BluetoothGatt): Boolean = try {
+        val method = target.javaClass.getMethod("refresh")
+        (method.invoke(target) as? Boolean) == true
+    } catch (_: Exception) {
+        false
+    }
+
     fun connect(device: BleWatchDevice, isRetry: Boolean = false) {
         stopScan()
+        connectJob?.cancel()
+        connectJob = null
         if (!isRetry) {
             // Satu ketukan Hubungkan memulai sesi pemulihan baru.
             userWantConnected = true
@@ -681,10 +733,27 @@ class HuaweiBleClient(private val context: Context) {
         }
 
         val isHonor = device.name.contains("HONOR", ignoreCase = true)
-        val isBleOnlyBand = isLikelyBleOnlyBand(device.name)
+        val isBleOnlyBand = isLikelyBleOnlyBand(device.name) || remote.type == BluetoothDevice.DEVICE_TYPE_LE
         val tryClassicFirst = !isRetry && !isBleOnlyBand && remote.bondState == BluetoothDevice.BOND_BONDED
-        scope.launch {
+        connectJob = scope.launch {
             delay(350)
+            if (!currentCoroutineContext().isActive || !userWantConnected) return@launch
+
+            val osGattConnected = isConnectedInOsGatt(device.address)
+            log(
+                "Diagnostik HP/perangkat: ${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • " +
+                    "type=${deviceTypeLabel(remote.type)} bond=${bondStateLabel(remote.bondState)} osGattConnected=$osGattConnected retry=$isRetry"
+            )
+            if (osGattConnected) {
+                log(
+                    t(
+                        "Peringatan: ${device.name} terdeteksi masih terhubung di GATT sistem OS (kemungkinan dipegang Huawei Health / aplikasi lain). Ini sering menyebabkan status=147 atau callback MTU ganda.",
+                        "Warning: ${device.name} appears already connected in OS GATT (likely held by Huawei Health / another app). This often causes status=147 or duplicate MTU callbacks."
+                    ),
+                    isError = true
+                )
+            }
+
             if (tryClassicFirst) {
                 val sdp = if (isHonor) HuaweiBleUUIDs.HONOR_SDP else HuaweiBleUUIDs.HUAWEI_SDP
                 log(
@@ -694,6 +763,7 @@ class HuaweiBleClient(private val context: Context) {
                     )
                 )
                 val opened = tryOpenRfcomm(adapter, remote, sdp)
+                if (!currentCoroutineContext().isActive || !userWantConnected) return@launch
                 if (opened) {
                     isUsingRfcomm = true
                     _state.update { it.copy(mtuNegotiated = 517) }
@@ -709,23 +779,34 @@ class HuaweiBleClient(private val context: Context) {
             } else if (isBleOnlyBand && !isRetry) {
                 log(
                     t(
-                        "${device.name} terdeteksi sebagai seri Band — langsung memakai BLE GATT (FE86)...",
-                        "${device.name} detected as a Band series device — using BLE GATT (FE86) directly..."
+                        "${device.name} terdeteksi sebagai perangkat BLE — langsung memakai BLE GATT (FE86)...",
+                        "${device.name} detected as a BLE device — using BLE GATT (FE86) directly..."
                     )
                 )
             }
             isUsingRfcomm = false
             val serviceUuid = if (isHonor) HuaweiBleUUIDs.HONOR_SERVICE else HuaweiBleUUIDs.SERVICE
-            // Perangkat dikenal (kunci tersimpan / perangkat terakhir):
-            // langsung alamat tersimpan, jangan buang 4 dtk menunggu iklan.
-            // Bila GATT gagal, retry 133/147 di bawah memindai iklan.
+            val cached = cachedScannedDevices[device.address.uppercase(Locale.US)]
+                ?.takeIf { (_, ts) -> System.currentTimeMillis() - ts <= 60_000L }
+                ?.first
             val knownDevice = hasStoredPairingKey(device.address) ||
                 _state.value.lastDeviceAddress == device.address
-            val leTarget = if (!isRetry && !knownDevice && hasBlePermissions()) {
-                findBleAdvertiserTarget(adapter, remote, device.name, serviceUuid)
-            } else {
-                remote
+            val leTarget = when {
+                !isRetry && cached != null -> {
+                    log(
+                        t(
+                            "Memakai perangkat BLE segar dari hasil pindai (${cached.address}).",
+                            "Using fresh BLE device from scan results (${cached.address})."
+                        )
+                    )
+                    cached
+                }
+                (isRetry || !knownDevice) && hasBlePermissions() -> {
+                    findBleAdvertiserTarget(adapter, remote, device.name, serviceUuid)
+                }
+                else -> remote
             }
+            if (!currentCoroutineContext().isActive || !userWantConnected) return@launch
             if (leTarget.address != remote.address) {
                 log(
                     t(
@@ -740,11 +821,22 @@ class HuaweiBleClient(private val context: Context) {
                     "Connecting BLE GATT to ${device.name} (${leTarget.address})..."
                 )
             )
+            connectStartedAtMs = System.currentTimeMillis()
+            discoveryStarted.set(false)
+            serviceRefreshTried.set(false)
             val transport = if (isRetry && !isBleOnlyBand) BluetoothDevice.TRANSPORT_AUTO else BluetoothDevice.TRANSPORT_LE
-            gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && transport == BluetoothDevice.TRANSPORT_LE) {
-                leTarget.connectGatt(context, false, gattCallback, transport, BluetoothDevice.PHY_LE_1M_MASK)
+            gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                leTarget.connectGatt(context, false, gattCallback, transport, BluetoothDevice.PHY_LE_1M_MASK, mainHandler)
             } else {
                 leTarget.connectGatt(context, false, gattCallback, transport)
+            }
+            if (gatt == null) {
+                val msg = t(
+                    "Gagal memulai koneksi BLE GATT (connectGatt null). Pastikan Bluetooth aktif lalu coba lagi. Tidak perlu Reset Kunci Pairing.",
+                    "Failed to start BLE GATT connection (connectGatt returned null). Make sure Bluetooth is enabled and try again. No need to Reset Pairing Key."
+                )
+                log(msg, isError = true)
+                _state.update { it.copy(connectedAddress = null, stage = BlePairingStage.FAILED, statusNote = msg) }
             }
         }
     }
@@ -756,22 +848,50 @@ class HuaweiBleClient(private val context: Context) {
         serviceUuid: java.util.UUID
     ): BluetoothDevice {
         val scanner = adapter.bluetoothLeScanner ?: return fallbackDevice
-        val found = CompletableDeferred<BluetoothDevice>()
-        val cb = object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val rec = result.scanRecord
-                val name = rec?.deviceName ?: try { result.device.name } catch (_: SecurityException) { null }
-                val sameAddr = result.device.address.equals(fallbackDevice.address, ignoreCase = true)
-                val sameName = sameWatchNamePrefix(name, targetName)
-                if (sameAddr || sameName) {
-                    found.complete(result.device)
+
+        suspend fun runScanPass(filters: List<ScanFilter>?, timeoutMs: Long, phaseLabel: String): Pair<BluetoothDevice?, Int> {
+            val found = CompletableDeferred<BluetoothDevice>()
+            var seenCount = 0
+            val cb = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult) {
+                    seenCount++
+                    val rec = result.scanRecord
+                    val name = rec?.deviceName ?: try { result.device.name } catch (_: SecurityException) { null }
+                    val sameAddr = result.device.address.equals(fallbackDevice.address, ignoreCase = true)
+                    val sameName = sameWatchNamePrefix(name, targetName)
+                    if (sameAddr || sameName) {
+                        val hasSvc = rec?.serviceUuids.orEmpty().any { it.uuid == serviceUuid }
+                        cachedScannedDevices[result.device.address.uppercase(Locale.US)] = result.device to System.currentTimeMillis()
+                        if (!found.isCompleted) {
+                            log(
+                                t(
+                                    "Iklan BLE ditemukan ($phaseLabel): ${name ?: result.device.address} (${result.device.address}, rssi=${result.rssi}, fe86=$hasSvc).",
+                                    "BLE advertisement found ($phaseLabel): ${name ?: result.device.address} (${result.device.address}, rssi=${result.rssi}, fe86=$hasSvc)."
+                                )
+                            )
+                            found.complete(result.device)
+                        }
+                    }
+                }
+
+                override fun onScanFailed(errorCode: Int) {
+                    if (!found.isCompleted) {
+                        log(t("Pindai iklan BLE gagal ($phaseLabel, kode=$errorCode).", "BLE advertisement scan failed ($phaseLabel, code=$errorCode)."), isError = true)
+                        found.completeExceptionally(IOException("scan failed $errorCode"))
+                    }
                 }
             }
-
-            override fun onScanFailed(errorCode: Int) {
-                found.completeExceptionally(IOException("scan failed $errorCode"))
+            return try {
+                scanner.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb)
+                val matched = withTimeoutOrNull(timeoutMs) { found.await() }
+                try { scanner.stopScan(cb) } catch (_: Exception) {}
+                matched to seenCount
+            } catch (_: Exception) {
+                try { scanner.stopScan(cb) } catch (_: Exception) {}
+                null to seenCount
             }
         }
+
         val filters = buildList {
             add(ScanFilter.Builder().setServiceUuid(ParcelUuid(serviceUuid)).build())
             add(ScanFilter.Builder().setDeviceAddress(fallbackDevice.address).build())
@@ -779,32 +899,24 @@ class HuaweiBleClient(private val context: Context) {
                 add(ScanFilter.Builder().setDeviceName(targetName).build())
             }
         }
-        return try {
-            scanner.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb)
-            val matched = withTimeoutOrNull(4_000L) { found.await() }
-            try {
-                scanner.stopScan(cb)
-            } catch (_: Exception) {
-            }
-            if (matched != null) {
-                delay(250)
-                matched
-            } else {
-                log(
-                    t(
-                        "Iklan BLE untuk ${targetName} tidak terlihat dalam 4 dtk — mencoba alamat tersimpan ${fallbackDevice.address}.",
-                        "BLE advertisement for ${targetName} was not seen within 4s — trying the saved address ${fallbackDevice.address}."
-                    )
-                )
-                fallbackDevice
-            }
-        } catch (_: Exception) {
-            try {
-                scanner.stopScan(cb)
-            } catch (_: Exception) {
-            }
-            fallbackDevice
+        val (filteredMatch, filteredSeen) = runScanPass(filters, 2_500L, "filtered")
+        if (filteredMatch != null) {
+            delay(250)
+            return filteredMatch
         }
+        if (!currentCoroutineContext().isActive || !userWantConnected) return fallbackDevice
+        val (unfilteredMatch, unfilteredSeen) = runScanPass(null, 3_500L, "unfiltered")
+        if (unfilteredMatch != null) {
+            delay(250)
+            return unfilteredMatch
+        }
+        log(
+            t(
+                "Iklan BLE untuk $targetName tidak terlihat (filter=$filteredSeen paket, tanpa-filter=$unfilteredSeen paket). Jika masih terhubung ke Huawei Health / HP lain, jam berhenti beriklan — mencoba alamat tersimpan ${fallbackDevice.address}.",
+                "BLE advertisement for $targetName was not seen (filtered=$filteredSeen pkts, unfiltered=$unfilteredSeen pkts). If still connected to Huawei Health or another phone, the watch stops advertising — trying saved address ${fallbackDevice.address}."
+            )
+        )
+        return fallbackDevice
     }
 
     private suspend fun tryOpenRfcomm(adapter: BluetoothAdapter, remote: BluetoothDevice, sdp: java.util.UUID): Boolean {
@@ -898,12 +1010,24 @@ class HuaweiBleClient(private val context: Context) {
         }
     }
 
+    private fun cancelGattJobs() {
+        mtuFallbackJob?.cancel(); mtuFallbackJob = null
+        discoveryJob?.cancel(); discoveryJob = null
+        discoveryTimeoutJob?.cancel(); discoveryTimeoutJob = null
+        cccdTimeoutJob?.cancel(); cccdTimeoutJob = null
+        writeTimeoutJob?.cancel(); writeTimeoutJob = null
+        discoveryStarted.set(false)
+        serviceRefreshTried.set(false)
+    }
+
     fun disconnect(keepLastDevice: Boolean = false) {
         if (!keepLastDevice) {
             // Pengguna mengetuk Putus: sesi pemulihan berhenti total.
             userWantConnected = false
             lastConnectDevice = null
             retriedGatt133 = false
+            connectJob?.cancel()
+            connectJob = null
         }
         channelOpen = false
         cancelPendingOperations(t("Koneksi Bluetooth diputus", "Bluetooth connection closed"))
@@ -913,11 +1037,15 @@ class HuaweiBleClient(private val context: Context) {
         isUsingRfcomm = false
         rfcommReadJob?.cancel()
         rfcommReadJob = null
+        cancelGattJobs()
         try {
             rfcommSocket?.close()
         } catch (_: Exception) {
         }
         rfcommSocket = null
+        val oldGatt = gatt
+        gatt = null
+        val oldNotify = notifyChar
         writeChar = null
         notifyChar = null
         linkInfo = null
@@ -925,11 +1053,13 @@ class HuaweiBleClient(private val context: Context) {
         liteCounter = null
         isPaired = false
         try {
-            gatt?.disconnect()
-            gatt?.close()
+            if (oldGatt != null && oldNotify != null) {
+                oldGatt.setCharacteristicNotification(oldNotify, false)
+            }
+            oldGatt?.disconnect()
+            oldGatt?.close()
         } catch (_: Exception) {
         }
-        gatt = null
         _state.update {
             it.copy(
                 connectedAddress = null,
@@ -957,6 +1087,152 @@ class HuaweiBleClient(private val context: Context) {
         confirmDeferred = null
     }
 
+    private fun failGattStage(logMessage: String, userMessage: String) {
+        log(logMessage, isError = true)
+        cancelGattJobs()
+        channelOpen = false
+        isPaired = false
+        sessionKey = null
+        val oldGatt = gatt
+        gatt = null
+        writeChar = null
+        notifyChar = null
+        try {
+            oldGatt?.disconnect()
+            oldGatt?.close()
+        } catch (_: Exception) {
+        }
+        _state.update {
+            it.copy(
+                connectedAddress = null,
+                stage = BlePairingStage.FAILED,
+                statusNote = userMessage,
+                isUploading = false,
+                uploadStage = UploadStage.IDLE
+            )
+        }
+    }
+
+    private fun startServiceDiscovery(target: BluetoothGatt, reason: String) {
+        if (target !== this@HuaweiBleClient.gatt) return
+        if (!discoveryStarted.compareAndSet(false, true)) {
+            log(
+                t(
+                    "Pencarian layanan sudah berjalan — abaikan pemicu ganda ($reason).",
+                    "Service discovery already started — ignoring duplicate trigger ($reason)."
+                )
+            )
+            return
+        }
+        discoveryJob?.cancel()
+        discoveryJob = scope.launch {
+            // Jeda singkat agar stack BLE Android/OEM stabil setelah koneksi/MTU.
+            delay(350L)
+            if (target !== this@HuaweiBleClient.gatt || !userWantConnected) return@launch
+            if (retriedGatt133 && serviceRefreshTried.compareAndSet(false, true)) {
+                val refreshed = refreshGattCache(target)
+                log("Refresh GATT cache (retry): ok=$refreshed")
+                if (refreshed) delay(200L)
+                if (target !== this@HuaweiBleClient.gatt || !userWantConnected) return@launch
+            }
+            var started = try {
+                target.discoverServices()
+            } catch (e: Exception) {
+                log(t("discoverServices exception: ${e.message}", "discoverServices exception: ${e.message}"), isError = true)
+                false
+            }
+            if (!started) {
+                log(
+                    t(
+                        "discoverServices() mengembalikan false ($reason) — mencoba sekali lagi dalam 600 ms...",
+                        "discoverServices() returned false ($reason) — retrying once in 600 ms..."
+                    ),
+                    isError = true
+                )
+                delay(600L)
+                if (target !== this@HuaweiBleClient.gatt || !userWantConnected) return@launch
+                started = try {
+                    target.discoverServices()
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (!started) {
+                val msg = t(
+                    "Gagal memulai pencarian layanan jam (discoverServices ditolak stack Bluetooth HP). Paksa Berhenti Huawei Health, matikan-nyalakan Bluetooth HP, lalu coba lagi. Tidak perlu Reset Kunci Pairing.",
+                    "Failed to start watch service discovery (discoverServices rejected by phone Bluetooth stack). Force Stop Huawei Health, toggle Bluetooth off and on, then try again. No need to Reset Pairing Key."
+                )
+                failGattStage("discoverServices() gagal 2x ($reason).", msg)
+                return@launch
+            }
+            log(t("Mencari layanan GATT FE86 ($reason)...", "Discovering FE86 GATT services ($reason)..."))
+            discoveryTimeoutJob?.cancel()
+            discoveryTimeoutJob = scope.launch {
+                delay(12_000L)
+                if (target === this@HuaweiBleClient.gatt && writeChar == null) {
+                    val msg = t(
+                        "Timeout 12 dtk saat mencari layanan FE86 di jam/band. Tutup/Paksa Berhenti Huawei Health, matikan-nyalakan Bluetooth HP, dekatkan jam, lalu hubungkan lagi (ketuk 1x saja). Tidak perlu Reset Kunci Pairing.",
+                        "12s timeout discovering FE86 service on the watch/band. Force Stop Huawei Health, toggle Bluetooth off and on, bring the watch close, then connect once. No need to Reset Pairing Key."
+                    )
+                    failGattStage("Timeout 12 dtk onServicesDiscovered ($reason).", msg)
+                }
+            }
+        }
+    }
+
+    private fun writeCccdDescriptor(target: BluetoothGatt, cccd: BluetoothGattDescriptor, isRetry: Boolean = false) {
+        if (target !== this@HuaweiBleClient.gatt) return
+        val started = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                target.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ==
+                    android.bluetooth.BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                @Suppress("DEPRECATION")
+                target.writeDescriptor(cccd)
+            }
+        } catch (e: Exception) {
+            log(t("writeDescriptor(CCCD) exception: ${e.message}", "writeDescriptor(CCCD) exception: ${e.message}"), isError = true)
+            false
+        }
+        if (!started) {
+            if (!isRetry) {
+                log(
+                    t(
+                        "writeDescriptor(CCCD) mengembalikan false — mencoba sekali lagi dalam 300 ms...",
+                        "writeDescriptor(CCCD) returned false — retrying once in 300 ms..."
+                    ),
+                    isError = true
+                )
+                scope.launch {
+                    delay(300L)
+                    if (target === this@HuaweiBleClient.gatt && !channelOpen) {
+                        writeCccdDescriptor(target, cccd, isRetry = true)
+                    }
+                }
+            } else {
+                val msg = t(
+                    "Gagal mengaktifkan notifikasi FE02 (writeDescriptor ditolak stack Bluetooth). Paksa Berhenti Huawei Health, matikan-nyalakan Bluetooth HP, lalu coba lagi. Tidak perlu Reset Kunci Pairing.",
+                    "Failed to enable FE02 notifications (writeDescriptor rejected by Bluetooth stack). Force Stop Huawei Health, toggle Bluetooth off and on, then try again. No need to Reset Pairing Key."
+                )
+                failGattStage("writeDescriptor(CCCD) gagal 2x.", msg)
+            }
+            return
+        }
+        cccdTimeoutJob?.cancel()
+        cccdTimeoutJob = scope.launch {
+            delay(8_000L)
+            if (target === this@HuaweiBleClient.gatt && !channelOpen) {
+                val msg = t(
+                    "Timeout 8 dtk saat mengaktifkan notifikasi FE02 (CCCD). Jam kemungkinan masih terhubung ke Huawei Health / HP lain. Paksa Berhenti Huawei Health lalu coba lagi. Tidak perlu Reset Kunci Pairing.",
+                    "8s timeout enabling FE02 notifications (CCCD). The watch may still be connected to Huawei Health or another phone. Force Stop Huawei Health and try again. No need to Reset Pairing Key."
+                )
+                failGattStage("Timeout 8 dtk onDescriptorWrite (CCCD).", msg)
+            }
+        }
+    }
+
     // ---- GATT Callback ----
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -968,35 +1244,52 @@ class HuaweiBleClient(private val context: Context) {
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                cancelGattJobs()
+                val elapsed = if (connectStartedAtMs > 0L) System.currentTimeMillis() - connectStartedAtMs else -1L
                 log(
                     t(
-                        "GATT terhubung (status=$status). Meminta MTU 517...",
-                        "GATT connected (status=$status). Requesting MTU 517..."
+                        "GATT terhubung (status=$status, ${elapsed}ms). Meminta MTU 517...",
+                        "GATT connected (status=$status, ${elapsed}ms). Requesting MTU 517..."
                     )
                 )
-                mtuFallbackJob?.cancel()
-                if (!gatt.requestMtu(517)) {
-                    gatt.discoverServices()
+                val mtuReqOk = try {
+                    gatt.requestMtu(517)
+                } catch (_: Exception) {
+                    false
+                }
+                if (!mtuReqOk) {
+                    log(
+                        t(
+                            "requestMtu(517) ditolak — langsung mencari layanan GATT...",
+                            "requestMtu(517) rejected — proceeding directly to GATT service discovery..."
+                        )
+                    )
+                    startServiceDiscovery(gatt, "mtu-rejected")
                 } else {
                     mtuFallbackJob = scope.launch {
-                        delay(10_000L)
-                        if (this@HuaweiBleClient.gatt === gatt && writeChar == null) {
+                        delay(8_000L)
+                        if (this@HuaweiBleClient.gatt === gatt && !discoveryStarted.get()) {
                             log(
                                 t(
-                                    "Callback MTU tidak datang dalam 10 dtk — lanjut mencari layanan GATT...",
-                                    "MTU callback did not arrive within 10s — proceeding to GATT service discovery..."
+                                    "Callback MTU tidak datang dalam 8 dtk — lanjut mencari layanan GATT...",
+                                    "MTU callback did not arrive within 8s — proceeding to GATT service discovery..."
                                 )
                             )
-                            try { gatt.discoverServices() } catch (_: Exception) {}
+                            startServiceDiscovery(gatt, "mtu-timeout")
                         }
                     }
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                mtuFallbackJob?.cancel()
-                mtuFallbackJob = null
+                val elapsed = if (connectStartedAtMs > 0L) System.currentTimeMillis() - connectStartedAtMs else -1L
+                cancelGattJobs()
                 channelOpen = false
+                val devAddr = _state.value.connectedAddress ?: lastConnectDevice?.address
+                val extraDiag = if (status != 0 && devAddr != null) {
+                    val bond = try { bluetoothAdapter?.getRemoteDevice(devAddr)?.bondState } catch (_: Exception) { null }
+                    " • ${elapsed}ms • bond=${bond?.let(::bondStateLabel) ?: "?"} • osGattConnected=${isConnectedInOsGatt(devAddr)}"
+                } else ""
                 log(
-                    t("GATT terputus (status=$status).", "GATT disconnected (status=$status)."),
+                    t("GATT terputus (status=$status)$extraDiag.", "GATT disconnected (status=$status)$extraDiag."),
                     isError = status != 0
                 )
                 cancelPendingOperations(t("Koneksi terputus (status=$status)", "Connection lost (status=$status)"))
@@ -1012,6 +1305,7 @@ class HuaweiBleClient(private val context: Context) {
                             "Status $status detected — retrying the connection automatically (${if (isBand) "TRANSPORT_LE" else "TRANSPORT_AUTO"})..."
                         )
                     )
+                    this@HuaweiBleClient.gatt = null
                     try {
                         gatt.close()
                     } catch (_: Exception) {
@@ -1033,29 +1327,44 @@ class HuaweiBleClient(private val context: Context) {
                     }
                     return
                 }
+                if (status == 0 && !userWantConnected) {
+                    _state.update {
+                        it.copy(
+                            connectedAddress = null,
+                            stage = BlePairingStage.IDLE,
+                            statusNote = t("Terputus dari jam.", "Disconnected from the watch."),
+                            isUploading = false,
+                            uploadStage = UploadStage.IDLE
+                        )
+                    }
+                    return
+                }
                 val friendlyNote = when (status) {
                     147 -> t(
-                        "Timeout koneksi GATT (kode 147 — sering terjadi di HP Honor/penghemat daya agresif). Pastikan: (1) Paksa Berhenti Huawei Health, (2) Nonaktifkan optimasi baterai untuk HuaFace, (3) Matikan lalu nyalakan ulang Bluetooth, (4) Dekatkan jam & nyalakan layarnya. Jika masih gagal, ketuk Bagikan Log.",
-                        "GATT connection timeout (code 147 — common on Honor phones or aggressive power saving). Make sure to: (1) Force Stop Huawei Health, (2) disable battery optimization for HuaFace, (3) toggle Bluetooth off and back on, (4) keep the watch close and awake. If it keeps failing, tap Share Log."
+                        "Timeout koneksi GATT (kode 147): jam tidak merespons dalam 30 dtk. Tidak perlu Reset Kunci Pairing. Pastikan: (1) Putus koneksi jam sementara di Pengaturan Bluetooth HP (tanpa unpair) & Paksa Berhenti Huawei Health, (2) Matikan lalu nyalakan ulang Bluetooth HP, (3) Pastikan tidak terhubung ke HP lain & nyalakan layar jam, (4) Ketuk Pindai lalu ketuk Hubungkan 1x saja. Jika tetap gagal, ketuk Bagikan Log Diagnostik.",
+                        "GATT connection timeout (code 147): the watch did not respond within 30s. No need to Reset Pairing Key. Make sure to: (1) Disconnect the watch temporarily in phone Bluetooth settings (without unpairing) & Force Stop Huawei Health, (2) toggle Bluetooth off and back on, (3) ensure it is not connected to another phone and wake the watch screen, (4) tap Find Watch then Connect once. If it still fails, tap Share Diagnostic Log."
                     )
                     133 -> t(
-                        "Gagal terhubung (kode 133). Paksa Berhenti Huawei Health, matikan-nyalakan Bluetooth, lalu coba lagi.",
-                        "Failed to connect (code 133). Force Stop Huawei Health, toggle Bluetooth off and on, then try again."
+                        "Gagal terhubung GATT (kode 133). Tidak perlu Reset Kunci Pairing. Paksa Berhenti Huawei Health, matikan-nyalakan Bluetooth HP, tunggu 5 detik lalu coba lagi (ketuk 1x saja).",
+                        "GATT connection failed (code 133). No need to Reset Pairing Key. Force Stop Huawei Health, toggle Bluetooth off and on, wait 5 seconds and try again (tap once)."
                     )
                     8 -> t(
-                        "Koneksi terputus karena timeout (kode 8). Dekatkan jam ke HP lalu coba lagi.",
-                        "Connection dropped due to timeout (code 8). Bring the watch closer to your phone and try again."
+                        "Koneksi terputus karena timeout (kode 8). Tidak perlu Reset Kunci Pairing. Dekatkan jam ke HP lalu coba lagi.",
+                        "Connection dropped due to timeout (code 8). No need to Reset Pairing Key. Bring the watch closer to your phone and try again."
                     )
                     19 -> t(
-                        "Jam menolak atau memutus koneksi (kode 19). Pastikan Huawei Health sudah di-Paksa Berhenti.",
-                        "The watch rejected or dropped the connection (code 19). Make sure Huawei Health has been Force Stopped."
+                        "Jam menolak atau memutus koneksi (kode 19). Pastikan Huawei Health sudah di-Paksa Berhenti dan tidak terhubung ke HP lain. Jika gagal setelah HiChain, baru coba Reset Kunci Pairing.",
+                        "The watch rejected or dropped the connection (code 19). Make sure Huawei Health is Force Stopped and not connected to another phone. Only try Reset Pairing Key if it fails after HiChain."
                     )
-                    else -> t("Koneksi terputus (status=$status).", "Connection lost (status=$status).")
+                    else -> t(
+                        "Koneksi terputus (status=$status). Tidak perlu Reset Kunci Pairing bila gagal sebelum terhubung. Coba matikan-nyalakan Bluetooth HP.",
+                        "Connection lost (status=$status). No need to Reset Pairing Key if it failed before connecting. Try toggling phone Bluetooth."
+                    )
                 }
                 _state.update {
                     it.copy(
                         connectedAddress = null,
-                        stage = BlePairingStage.IDLE,
+                        stage = if (status == 0) BlePairingStage.IDLE else BlePairingStage.FAILED,
                         statusNote = friendlyNote,
                         isUploading = false,
                         uploadStage = UploadStage.IDLE
@@ -1076,50 +1385,43 @@ class HuaweiBleClient(private val context: Context) {
                 )
             )
             _state.update { it.copy(mtuNegotiated = effectiveMtu) }
-            gatt.discoverServices()
+            startServiceDiscovery(gatt, "onMtuChanged")
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            if (gatt !== this@HuaweiBleClient.gatt) return
+            if (gatt !== this@HuaweiBleClient.gatt || channelOpen) return
+            discoveryTimeoutJob?.cancel()
+            discoveryTimeoutJob = null
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                log(
-                    t(
-                        "Pencarian layanan GATT gagal (status=$status).",
-                        "GATT service discovery failed (status=$status)."
-                    ),
-                    isError = true
+                val msg = t(
+                    "Gagal membaca layanan jam (GATT status=$status). Tidak perlu Reset Kunci Pairing. Paksa Berhenti Huawei Health, matikan-nyalakan Bluetooth HP, lalu coba lagi.",
+                    "Failed to discover watch services (GATT status=$status). No need to Reset Pairing Key. Force Stop Huawei Health, toggle Bluetooth off and on, then try again."
                 )
-                _state.update {
-                    it.copy(
-                        stage = BlePairingStage.FAILED,
-                        statusNote = t(
-                            "Gagal membaca layanan jam (GATT status=$status). Coba hubungkan ulang.",
-                            "Failed to discover watch services (GATT status=$status). Please reconnect."
-                        )
-                    )
-                }
+                failGattStage("Pencarian layanan GATT gagal (status=$status).", msg)
                 return
             }
             val huaweiSvc = gatt.getService(HuaweiBleUUIDs.SERVICE)
             val honorSvc = gatt.getService(HuaweiBleUUIDs.HONOR_SERVICE)
             val svc = huaweiSvc ?: honorSvc
             if (svc == null) {
-                log(
-                    t(
-                        "Layanan Huawei FE86 / Honor tidak ditemukan di perangkat ini.",
-                        "Huawei FE86 / Honor service was not found on this device."
-                    ),
-                    isError = true
-                )
-                _state.update {
-                    it.copy(
-                        stage = BlePairingStage.FAILED,
-                        statusNote = t(
-                            "Layanan jam Huawei/Honor tidak tersedia. Pastikan tutup Huawei Health lalu coba lagi.",
-                            "Huawei/Honor watch service is unavailable. Make sure Huawei Health is closed, then try again."
-                        )
+                val svcList = try {
+                    gatt.services.joinToString(",") { it.uuid.toString().take(8) }
+                } catch (_: Exception) { "?" }
+                if (serviceRefreshTried.compareAndSet(false, true)) {
+                    val refreshed = refreshGattCache(gatt)
+                    log(
+                        "Layanan FE86 tidak ditemukan (ada: [$svcList]). Refresh cache=$refreshed, mencoba discoverServices ulang...",
+                        isError = true
                     )
+                    discoveryStarted.set(false)
+                    startServiceDiscovery(gatt, "missing-fe86-refresh")
+                    return
                 }
+                val msg = t(
+                    "Layanan jam Huawei/Honor (FE86) tidak tersedia (ditemukan: [$svcList]). Pastikan Huawei Health sudah di-Paksa Berhenti lalu coba lagi. Tidak perlu Reset Kunci Pairing.",
+                    "Huawei/Honor watch service (FE86) is unavailable (found: [$svcList]). Make sure Huawei Health is Force Stopped, then try again. No need to Reset Pairing Key."
+                )
+                failGattStage("Layanan FE86/Honor tidak ditemukan setelah refresh ([$svcList]).", msg)
                 return
             }
             val isHonor = svc.uuid == HuaweiBleUUIDs.HONOR_SERVICE
@@ -1127,25 +1429,35 @@ class HuaweiBleClient(private val context: Context) {
             notifyChar = svc.getCharacteristic(if (isHonor) HuaweiBleUUIDs.HONOR_NOTIFY else HuaweiBleUUIDs.NOTIFY)
             val notify = notifyChar
             if (writeChar == null || notify == null) {
+                val msg = t(
+                    "Karakteristik write/notify FE01/FE02 tidak lengkap. Matikan-nyalakan Bluetooth HP lalu coba lagi. Tidak perlu Reset Kunci Pairing.",
+                    "Write/notify characteristics FE01/FE02 are incomplete. Toggle phone Bluetooth off and on, then try again. No need to Reset Pairing Key."
+                )
+                failGattStage("Karakteristik write/notify tidak lengkap.", msg)
+                return
+            }
+            val notifyEnabled = try {
+                gatt.setCharacteristicNotification(notify, true)
+            } catch (_: Exception) {
+                false
+            }
+            if (!notifyEnabled) {
                 log(
                     t(
-                        "Karakteristik write/notify tidak lengkap.",
-                        "Write/notify characteristics are incomplete."
+                        "Peringatan: setCharacteristicNotification(FE02) mengembalikan false.",
+                        "Warning: setCharacteristicNotification(FE02) returned false."
                     ),
                     isError = true
                 )
-                return
             }
-            gatt.setCharacteristicNotification(notify, true)
             val cccd = notify.getDescriptor(HuaweiBleUUIDs.CCCD)
             if (cccd != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    @Suppress("DEPRECATION")
-                    gatt.writeDescriptor(cccd)
+                scope.launch {
+                    // Jeda singkat 200ms agar stack OEM (Honor/EMUI/MIUI) stabil sebelum menulis CCCD.
+                    delay(200L)
+                    if (gatt === this@HuaweiBleClient.gatt && !channelOpen) {
+                        writeCccdDescriptor(gatt, cccd)
+                    }
                 }
             } else {
                 onChannelReady()
@@ -1154,21 +1466,28 @@ class HuaweiBleClient(private val context: Context) {
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             if (gatt !== this@HuaweiBleClient.gatt) return
+            cccdTimeoutJob?.cancel()
+            cccdTimeoutJob = null
             if (descriptor.uuid == HuaweiBleUUIDs.CCCD && status == BluetoothGatt.GATT_SUCCESS) {
                 onChannelReady()
             } else {
-                log(
-                    t(
-                        "Gagal mengaktifkan notifikasi FE02 (status=$status)",
-                        "Failed to enable FE02 notifications (status=$status)"
-                    ),
-                    isError = true
+                val hint = when (status) {
+                    5, 15 -> t(" (izin/enkripsi GATT kurang)", " (insufficient GATT auth/encryption)")
+                    133 -> t(" (stack Bluetooth sibuk/error 133)", " (Bluetooth stack busy/error 133)")
+                    else -> ""
+                }
+                val msg = t(
+                    "Gagal mengaktifkan notifikasi FE02 (status=$status$hint). Paksa Berhenti Huawei Health, matikan-nyalakan Bluetooth HP, lalu coba lagi. Tidak perlu Reset Kunci Pairing.",
+                    "Failed to enable FE02 notifications (status=$status$hint). Force Stop Huawei Health, toggle Bluetooth off and on, then try again. No need to Reset Pairing Key."
                 )
+                failGattStage("Gagal mengaktifkan notifikasi FE02 (status=$status$hint)", msg)
             }
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             if (gatt !== this@HuaweiBleClient.gatt) return
+            writeTimeoutJob?.cancel()
+            writeTimeoutJob = null
             isWriting.set(false)
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 log("Write FE01 error status=$status", isError = true)
@@ -1276,17 +1595,18 @@ class HuaweiBleClient(private val context: Context) {
             isWriting.set(false)
             return
         }
+        val writeType = if (wc.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        }
         val started = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val type = if (wc.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) {
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                } else {
-                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                }
-                g.writeCharacteristic(wc, next, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+                g.writeCharacteristic(wc, next, writeType) == android.bluetooth.BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
                 wc.value = next
+                wc.writeType = writeType
                 @Suppress("DEPRECATION")
                 g.writeCharacteristic(wc)
             }
@@ -1306,6 +1626,22 @@ class HuaweiBleClient(private val context: Context) {
                 t("Gagal mengirim frame BLE (${next.size}B)", "Failed to send BLE frame (${next.size}B)"),
                 isError = true
             )
+            drainWriteQueue()
+            return
+        }
+        writeTimeoutJob?.cancel()
+        writeTimeoutJob = scope.launch {
+            delay(10_000L)
+            if (g === this@HuaweiBleClient.gatt && isWriting.compareAndSet(true, false)) {
+                log(
+                    t(
+                        "Timeout 10 dtk menunggu onCharacteristicWrite (${next.size}B) — melepas antrean tulis.",
+                        "10s timeout waiting for onCharacteristicWrite (${next.size}B) — releasing write queue."
+                    ),
+                    isError = true
+                )
+                drainWriteQueue()
+            }
         }
     }
 
@@ -1538,14 +1874,14 @@ class HuaweiBleClient(private val context: Context) {
                 val deviceId = getOrCreateDeviceId(address)
                 val authMode = if (link.deviceSupportType == 4) 0x04 else 0x02
                 // Negosiasi ini dapat memunculkan konfirmasi di jam/band,
-                // jadi beri waktu manusia (30 dtk), bukan 10 dtk lama.
+                // jadi beri waktu manusia (25 dtk), bukan 12 dtk lama.
                 // Tanpa retry otomatis: mengulang bisa memunculkan prompt ganda.
                 val negResp = requestPacket(
                     0x01,
                     SecurityNegotiationHelper.COMMAND_ID,
                     SecurityNegotiationHelper.request(authMode, deviceId, Build.MODEL ?: "Android", link.encryptMethod),
                     encrypted = false,
-                    timeoutMs = 12_000L,
+                    timeoutMs = 25_000L,
                     stageLabel = t(
                         "SecurityNegotiation (negosiasi keamanan 0x01/0x33; konfirmasi di jam/band bila muncul)",
                         "SecurityNegotiation (security negotiation 0x01/0x33; confirm on the watch/band if prompted)"
@@ -1681,15 +2017,9 @@ class HuaweiBleClient(private val context: Context) {
                         )
                     )
                 }
-                if (channelOpen) {
-                    delay(400)
-                    pairingJob = null
-                    startPairing()
-                } else {
-                    channelReconnects++
-                    delay(ReconnectRecoveryPolicy.RECONNECT_DELAY_MS)
-                    connect(device, isRetry = true)
-                }
+                channelReconnects++
+                delay(ReconnectRecoveryPolicy.RECONNECT_DELAY_MS)
+                connect(device, isRetry = true)
                 return true
             }
             ReconnectRecoveryPolicy.Action.RETRY_SAVED_KEY_ON_NEW_CHANNEL,

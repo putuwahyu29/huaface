@@ -2,6 +2,7 @@ package com.awd.huaface.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -544,18 +545,51 @@ fun SettingsBottomSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             } else {
-                                bleLogs.takeLast(30).forEach { entry ->
+                                bleLogs.takeLast(80).forEach { entry ->
                                     Text(
                                         "[${entry.timeLabel}] ${entry.message}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                         color = if (entry.isError) ErrorRed else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                TextButton(
-                                    onClick = onClearBleLogs,
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                                val shareChooserTitle = tr("Bagikan log diagnostik", "Share diagnostic log")
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(tr("Bersihkan Log", "Clear Logs"))
+                                    TextButton(
+                                        onClick = {
+                                            val payload = buildString {
+                                                appendLine("HuaFace Diagnostic Log")
+                                                appendLine("App: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                                                appendLine("Phone: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                                                appendLine("Model: ${state.selectedModel.label}")
+                                                appendLine("---")
+                                                bleLogs.takeLast(150).forEach { entry ->
+                                                    appendLine("[${entry.timeLabel}] ${entry.message}")
+                                                }
+                                            }
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, "HuaFace BLE Diagnostic Log")
+                                                putExtra(Intent.EXTRA_TEXT, payload)
+                                            }
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent.createChooser(shareIntent, shareChooserTitle)
+                                                )
+                                            }
+                                        },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                                    ) {
+                                        Text(tr("Bagikan Log", "Share Log"))
+                                    }
+                                    TextButton(
+                                        onClick = onClearBleLogs,
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                                    ) {
+                                        Text(tr("Bersihkan Log", "Clear Logs"))
+                                    }
                                 }
                             }
                         }

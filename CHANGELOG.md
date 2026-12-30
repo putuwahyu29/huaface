@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3 — GATT State Machine Hardening, 2-Phase Scan & Diagnostics UI
+- Cancelled overlapping `connectJob` attempts during new `connect()`, `disconnect()`, and `startScan()` calls to prevent concurrent `connectGatt()` collisions.
+- Fixed retry scan logic and upgraded BLE advertisement lookup to a 2-phase scan (2.5s filtered, then 3.5s unfiltered fallback) with RSSI, `fe86`, and packet-count diagnostics.
+- Guarded `startServiceDiscovery()` with `AtomicBoolean` and ignored duplicate `onServicesDiscovered()` callbacks after the channel opens to prevent silent hangs on duplicate `onMtuChanged` events.
+- Added Android BLE reliability safeguards: 350ms settle delay before `discoverServices()`, 1× retry and 12s timeout, best-effort GATT cache `refresh()` when `FE86` is missing, `setCharacteristicNotification()` return check, 200ms delay before `writeDescriptor(CCCD)` with 1× retry and 8s timeout, `mainHandler` on `connectGatt`, and 10s write-queue watchdog.
+- Reconnected on a clean GATT channel during `confirmRebindAndPair()` and `FRESH_PAIRING` recovery, extended `SecurityNegotiation` timeout to 25s, and avoided double-closing `BluetoothGatt` on `133`/`147` retries.
+- Fixed `HomeWizardScreen` so error status/guidance stays visible on `IDLE` after failures (explicitly noting no pairing-key reset is needed for `147`/`133`/`8`/`19`), exposed **Share Diagnostic Log** whenever errors occur, raised log retention to 150 lines, displayed 80 lines plus **Share Log** in Settings, and included phone model/OS/API/device type/bond state/`osGattConnected` in diagnostic logs (without Account ID or pairing keys).
+
 ## 1.0.2 — BLE Stability, 0x5A Resync & Diagnostics
 - Ignored stale `BluetoothGattCallback` events from replaced connections to avoid spurious `status=133` disconnects.
 - Added a 10-second fallback after `requestMtu(517)` so service discovery still proceeds if `onMtuChanged` never arrives.

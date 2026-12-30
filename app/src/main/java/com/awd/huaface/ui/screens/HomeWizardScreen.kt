@@ -2,6 +2,7 @@ package com.awd.huaface.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.awd.huaface.BuildConfig
 import com.awd.huaface.data.ble.BleManagerState
 import com.awd.huaface.data.ble.BlePairingStage
 import com.awd.huaface.data.ble.UploadStage
@@ -376,11 +378,16 @@ fun HomeWizardScreen(
                 } else {
                     null
                 }
+                val hasErrorLog = bleState.logs.any { it.isError }
                 val statusText = when (bleState.stage) {
-                    BlePairingStage.IDLE -> tr(
-                        "Pastikan jam dekat HP agar langsung terdeteksi.",
-                        "Keep your watch near your phone so it is detected right away."
-                    )
+                    BlePairingStage.IDLE -> if (hasErrorLog && bleState.statusNote.isNotBlank()) {
+                        bleState.statusNote
+                    } else {
+                        tr(
+                            "Pastikan jam dekat HP agar langsung terdeteksi.",
+                            "Keep your watch near your phone so it is detected right away."
+                        )
+                    }
                     BlePairingStage.SCANNING -> tr(
                         "Mencari perangkat Huawei di sekitar...",
                         "Searching for nearby Huawei devices..."
@@ -437,21 +444,24 @@ fun HomeWizardScreen(
                     color = when {
                         isPaired -> SuccessGreen
                         bleState.stage == BlePairingStage.FAILED -> ErrorRed
+                        bleState.stage == BlePairingStage.IDLE && hasErrorLog -> ErrorRed
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
-                if (bleState.stage == BlePairingStage.FAILED && bleState.logs.isNotEmpty()) {
+                if ((bleState.stage == BlePairingStage.FAILED || hasErrorLog) && bleState.logs.isNotEmpty()) {
                     val shareChooserTitle = tr("Bagikan log diagnostik", "Share diagnostic log")
                     TextButton(
                         onClick = {
                             val header = buildString {
                                 appendLine("HuaFace Diagnostic Log")
+                                appendLine("App: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                                appendLine("Phone: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
                                 appendLine("Model: ${state.selectedModel.label} (${bleState.deviceModelName ?: "unknown"})")
                                 appendLine("Firmware: ${bleState.firmwareVersion ?: "unknown"}")
                                 appendLine("MTU: ${bleState.mtuNegotiated}")
                                 appendLine("Stage: ${bleState.stage}")
                                 appendLine("---")
-                                bleState.logs.takeLast(80).forEach { entry ->
+                                bleState.logs.takeLast(150).forEach { entry ->
                                     appendLine("[${entry.timeLabel}] ${entry.message}")
                                 }
                             }
