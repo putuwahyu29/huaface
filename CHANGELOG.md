@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.5 — Consistent 15–20 Digit Labels & FAQ Guidance
+- Updated remaining user-facing `17-digit` references to `15–20 digits` in post-upload failure guidance (`HuaweiBleClient`), `Error 100004` (`HuaweiProtocol`), and Help/FAQ entries (`HelpFaqScreen`).
+- Added **"Find Device"** sign-in guidance to the automatic Huawei login FAQ entry.
+
 ## 1.0.4 — Connecting Hotfix & Account ID UX Improvements
 - Fixed a `v1.0.3` regression in `connect()` where `disconnect()` reset `userWantConnected` and `lastConnectDevice` after they were set, causing `connectJob` to exit silently and leave the UI stuck on `Connecting...`.
 - Added explicit `FAILED` handling for missing Bluetooth adapters, invalid MAC addresses, and unexpected exceptions inside `connectJob`.

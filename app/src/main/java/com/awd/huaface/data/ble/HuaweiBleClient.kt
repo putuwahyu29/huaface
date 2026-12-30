@@ -3026,11 +3026,11 @@ class HuaweiBleClient(private val context: Context) {
                         finalMsg = t(
                             "Terkirim, tapi jam belum mengonfirmasi — kemungkinan ditolak firmware. " +
                                 "Watchface baru juga belum terlihat pada baca-ulang daftar jam, jadi ini belum berhasil. " +
-                                "Langkah berikutnya: cek layar dan daftar watchface di jam, periksa Account ID (17 digit), " +
+                                "Langkah berikutnya: cek layar dan daftar watchface di jam, periksa Account ID (15–20 digit), " +
                                 "lalu coba lagi atau gunakan mode Timpa. Bila face lama tertimpa dan file lokalnya tersedia, gunakan tombol Pulihkan.",
                             "Sent, but the watch has not confirmed — it may have been rejected by the firmware. " +
                                 "The new watchface also does not appear when re-reading the watch list, so this is not a success yet. " +
-                                "Next steps: check the watch screen and watchface list, verify the Account ID (17 digits), " +
+                                "Next steps: check the watch screen and watchface list, verify the Account ID (15–20 digits), " +
                                 "then try again or use Overwrite mode. If the old face was overwritten and its local file is available, use the Restore button."
                         )
                     }

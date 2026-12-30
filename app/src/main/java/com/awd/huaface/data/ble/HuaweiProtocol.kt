@@ -516,8 +516,8 @@ object FileUploadProtocol {
     }
 
     fun describeError(code: Int, lang: String = "id"): String = when (code) {
-        100004 -> if (lang == "en") "Error 100004: The watch asks for your Huawei Account ID (17 digits) before upload."
-            else "Error 100004: Jam meminta Huawei Account ID (17 digit) terlebih dahulu sebelum upload."
+        100004 -> if (lang == "en") "Error 100004: The watch asks for your Huawei Account ID (15–20 digits) before upload."
+            else "Error 100004: Jam meminta Huawei Account ID (15–20 digit) terlebih dahulu sebelum upload."
         140004 -> if (lang == "en") "Error 140004: Watchface slots on the watch are full. Delete a watchface on the watch first."
             else "Error 140004: Memori slot watchface di jam penuh. Hapus salah satu watchface di jam terlebih dahulu."
         140008 -> if (lang == "en") "Error 140008: A watchface with that ID already exists on the watch."
