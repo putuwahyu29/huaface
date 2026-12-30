@@ -41,6 +41,8 @@ sealed class HuaweiProtocolException(message: String) : Exception(message) {
     class BadChecksum(val expected: Int, val actual: Int) :
         HuaweiProtocolException("Bad CRC16: expected 0x${expected.toString(16).uppercase()}, got 0x${actual.toString(16).uppercase()}")
     class MalformedTLV : HuaweiProtocolException("Malformed TLV payload")
+    class SliceSequence(val detail: String) :
+        HuaweiProtocolException("Slice sequence error: $detail")
 }
 
 fun ByteArray.toHexCompact(): String = joinToString("") { "%02X".format(it) }
@@ -298,9 +300,39 @@ class HuaweiPacketParser {
     private val pending = ByteArrayOutputStream()
     private val sliceBuffer = ByteArrayOutputStream()
 
+    /**
+     * Mode stream v1.0.6, hanya diaktifkan untuk model gerbang
+     * (GT 6/GT 7/Band 11/11 Pro). Default false = perilaku v1.0.5
+     * persis untuk model yang sudah kompatibel. Di mode stream:
+     * buffer slice yang sedang dirakit tidak dibuang saat chunk
+     * tanpa magic lewat, resync hanya menerima kandidat 0x5A yang
+     * panjangnya masuk akal (dan CRC-nya cocok bila frame lengkap),
+     * dan urutan slice divalidasi.
+     */
+    var streamMode: Boolean = false
+    private var expectedSliceSeq: Int? = null
+
     fun reset() {
         pending.reset()
         sliceBuffer.reset()
+        expectedSliceSeq = null
+    }
+
+    private fun findResyncCandidate(buffer: ByteArray, from: Int): Int {
+        var i = from
+        while (i < buffer.size) {
+            if ((buffer[i].toInt() and 0xFF) != HuaweiPacket.MAGIC) { i++; continue }
+            if (buffer.size - i < 3) return i // belum cukup byte: tunggu chunk berikut
+            val len = ((buffer[i + 1].toInt() and 0xFF) shl 8) or (buffer[i + 2].toInt() and 0xFF)
+            if (len < 1 || len > 0x7FFF) { i++; continue }
+            val frameLen = 3 + len + 2
+            if (buffer.size - i < frameLen) return i // frame belum lengkap: tunggu
+            val expectedCrc = ((buffer[i + 3 + len].toInt() and 0xFF) shl 8) or
+                (buffer[i + 4 + len].toInt() and 0xFF)
+            if (HuaweiCrc16.compute(buffer, i, 3 + len) == expectedCrc) return i
+            i++
+        }
+        return buffer.size
     }
 
     fun feed(chunk: ByteArray): List<Result<HuaweiPacket>> {
@@ -318,9 +350,13 @@ class HuaweiPacketParser {
         while (cursor < buffer.size) {
             val magic = buffer[cursor].toInt() and 0xFF
             if (magic != HuaweiPacket.MAGIC) {
-                val nextMagic = (cursor until buffer.size).firstOrNull {
-                    (buffer[it].toInt() and 0xFF) == HuaweiPacket.MAGIC
-                } ?: buffer.size
+                val nextMagic = if (streamMode) {
+                    findResyncCandidate(buffer, cursor)
+                } else {
+                    (cursor until buffer.size).firstOrNull {
+                        (buffer[it].toInt() and 0xFF) == HuaweiPacket.MAGIC
+                    } ?: buffer.size
+                }
                 val skipped = nextMagic - cursor
                 val previewEnd = minOf(nextMagic, cursor + 32)
                 val preview = buffer.copyOfRange(cursor, previewEnd)
@@ -333,7 +369,9 @@ class HuaweiPacketParser {
                     "resync=${if (nextMagic < buffer.size) "0x5A@$nextMagic" else "none"} " +
                     "hex=$hex ascii=\"$ascii\""
                 results.add(Result.failure(HuaweiProtocolException.BadMagic(magic, detail)))
-                sliceBuffer.reset()
+                // Mode stream: rakitan slice yang sedang berjalan tidak
+                // dibuang hanya karena chunk tanpa magic lewat di tengah.
+                if (!streamMode) sliceBuffer.reset()
                 cursor = nextMagic
                 if (cursor >= buffer.size) return results
                 continue
@@ -343,8 +381,13 @@ class HuaweiPacketParser {
             val expected = ((buffer[cursor + 1].toInt() and 0xFF) shl 8) or (buffer[cursor + 2].toInt() and 0xFF)
             if (expected < 1 || expected > 0x7FFF) {
                 results.add(Result.failure(HuaweiProtocolException.BadLength(expected)))
-                sliceBuffer.reset()
-                return results
+                if (!streamMode) {
+                    sliceBuffer.reset()
+                    return results
+                }
+                // Mode stream: lewati byte magic palsu ini, cari frame berikut.
+                cursor++
+                continue
             }
             val frameLen = 3 + expected + 2
             if (buffer.size - cursor < frameLen) break
@@ -369,6 +412,32 @@ class HuaweiPacketParser {
             }
 
             val slicePayload = frame.copyOfRange(3 + headerExtra, 3 + expected)
+            if (streamMode && isSliced) {
+                val seq = frame[4].toInt() and 0xFF
+                when (sliceFlag) {
+                    1 -> {
+                        // Slice pertama selalu memulai rakitan baru.
+                        sliceBuffer.reset()
+                        expectedSliceSeq = (seq + 1) and 0xFF
+                    }
+                    else -> {
+                        val expectedSeq = expectedSliceSeq
+                        if (expectedSeq == null || seq != expectedSeq || sliceBuffer.size() == 0) {
+                            results.add(
+                                Result.failure(
+                                    HuaweiProtocolException.SliceSequence(
+                                        "flag=$sliceFlag seq=$seq expected=${expectedSeq ?: -1} buffered=${sliceBuffer.size()}B"
+                                    )
+                                )
+                            )
+                            sliceBuffer.reset()
+                            expectedSliceSeq = null
+                            continue
+                        }
+                        expectedSliceSeq = if (sliceFlag == 3) null else (seq + 1) and 0xFF
+                    }
+                }
+            }
             val fullPayload = if (isSliced) {
                 if (sliceBuffer.size() + slicePayload.size > MAX_SLICE_BUFFER_BYTES) {
                     sliceBuffer.reset()

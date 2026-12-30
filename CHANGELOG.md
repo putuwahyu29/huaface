@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.6 — Gated Connection Fix for GT 6/GT 7 & Band 11/11 Pro
+- Models that already work (including Watch GT 5 and Band 10) keep the exact v1.0.5 connection path. The new routing applies only to Watch GT 6/GT 6 Pro, Watch GT 7/GT 7 Pro, Band 11, and Band 11 Pro.
+- Gated models connect via Bluetooth Classic RFCOMM (secure, 20s) first. First pairing no longer uses BLE, whose Android 14+ notification limit discards the head of the HiChain op=1 reply; BLE is only a saved-key reconnect from a visible advertisement (6s scan, 8s direct connect ×2, then one autoConnect, always `TRANSPORT_LE`).
+- Removed the gated-model GATT saved-address fallback and `TRANSPORT_AUTO` retry that produced a dead MTU-23 channel. When the watch does not answer, guidance now explains unpairing/unbinding from Huawei Health (the watch binds to one app) and how to pair back afterwards.
+- Stream packet parser with slice-sequence validation for gated models, MTU status validation, write payload capped by `min(mtuLinkParams, mtuGatt-3, 512)`, per-chunk TX/RX diagnostics, and a write queue that no longer locks up when the Bluetooth stack throws. Pairing keys are no longer discarded for transport failures.
+- Verified on Watch GT 5 and Band 10 (both connect normally, unchanged path). GT 6/GT 7/Band 11/11 Pro fixes are based on diagnostic logs and competitor protocol analysis; on-device verification from affected users is still pending — please share the full Diagnostic log after trying.
+
 ## 1.0.5 — Consistent 15–20 Digit Labels & FAQ Guidance
 - Updated remaining user-facing `17-digit` references to `15–20 digits` in post-upload failure guidance (`HuaweiBleClient`), `Error 100004` (`HuaweiProtocol`), and Help/FAQ entries (`HelpFaqScreen`).
 - Added **"Find Device"** sign-in guidance to the automatic Huawei login FAQ entry.

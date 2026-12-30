@@ -243,7 +243,17 @@ class HuaweiBleClient(private val context: Context) {
 
     private val parser = HuaweiPacketParser()
     private val writeQueue = ConcurrentLinkedQueue<ByteArray>()
-    private val isWriting = AtomicBoolean(false)
+    private val writeGate = SingleOutstandingWriteGate()
+    // Sesi model gerbang v1.0.6 (GT 6/GT 7/Band 11/11 Pro). Di luar
+    // model ini semua jalur koneksi tetap persis v1.0.5.
+    @Volatile private var gatedModel: GatedConnectionPolicy.GatedModel? = null
+    private val isGatedSession: Boolean get() = gatedModel != null
+    @Volatile private var gatedBlePhaseActive = false
+    @Volatile private var gatedGattConnected = false
+    @Volatile private var gatedHealthGroupTailSeen = false
+    private var gatedBleTimeoutJob: Job? = null
+    @Volatile private var gatedBleAttemptCount = 0
+    @Volatile private var currentWriteSize = 0
     private val waiters = CopyOnWriteArrayList<PendingWaiter>()
 
     @Volatile private var gatt: BluetoothGatt? = null
@@ -746,6 +756,17 @@ class HuaweiBleClient(private val context: Context) {
             )
         }
 
+        // Gerbang v1.0.6: hanya GT 6/GT 7/Band 11/11 Pro masuk jalur
+        // baru. Model lain (termasuk GT 5/Band 10) lanjut ke jalur
+        // v1.0.5 di bawah tanpa perubahan perilaku.
+        gatedModel = GatedConnectionPolicy.classify(device.name)
+        parser.streamMode = isGatedSession
+        if (isGatedSession) {
+            gatedHealthGroupTailSeen = false
+            connectGated(adapter, remote, device, isRetry)
+            return
+        }
+
         val isHonor = device.name.contains("HONOR", ignoreCase = true)
         val isBleOnlyBand = isLikelyBleOnlyBand(device.name) || remote.type == BluetoothDevice.DEVICE_TYPE_LE
         val tryClassicFirst = !isRetry && !isBleOnlyBand && remote.bondState == BluetoothDevice.BOND_BONDED
@@ -863,6 +884,333 @@ class HuaweiBleClient(private val context: Context) {
                 log(msg, isError = true)
                 _state.update { it.copy(connectedAddress = null, stage = BlePairingStage.FAILED, statusNote = msg) }
             }
+        }
+    }
+
+
+    // ---- Jalur model gerbang v1.0.6: GT 6/GT 7/Band 11/11 Pro ----
+    // Model di luar gerbang tidak pernah masuk fungsi-fungsi ini.
+
+    private fun gatedUnpairInstruction(): String = t(
+        "Jam/band ini hanya bisa terikat ke satu aplikasi. Langkah berikutnya: lepas pasangan (unpair/unbind) jam ini di Huawei Health, lalu ketuk Hubungkan lagi di HuaFace dan konfirmasi pairing di layar jam bila diminta. Jangan setujui peringatan hapus data di jam — batalkan bila peringatan itu muncul. Sesudah selesai memakai HuaFace, jam bisa dipasangkan lagi ke Huawei Health. Paksa Berhenti Huawei Health saja tidak cukup untuk model ini. Tidak perlu Reset Kunci Pairing.",
+        "This watch/band can only be bound to one app. Next step: unpair/unbind this watch in Huawei Health, then tap Connect again in HuaFace and confirm pairing on the watch screen if prompted. Do not accept any data-erasure warning on the watch — cancel if that warning appears. After using HuaFace, the watch can be paired back to Huawei Health. Force Stopping Huawei Health alone is not enough for this model. No need to Reset Pairing Key."
+    )
+
+    private fun failGatedConnect(logMessage: String, userMessage: String) {
+        gatedBlePhaseActive = false
+        gatedBleTimeoutJob?.cancel()
+        gatedBleTimeoutJob = null
+        userWantConnected = false
+        channelOpen = false
+        isPaired = false
+        sessionKey = null
+        val oldGatt = gatt
+        gatt = null
+        writeChar = null
+        notifyChar = null
+        try {
+            oldGatt?.disconnect()
+            oldGatt?.close()
+        } catch (_: Exception) {
+        }
+        log(logMessage, isError = true)
+        _state.update {
+            it.copy(
+                connectedAddress = null,
+                stage = BlePairingStage.FAILED,
+                statusNote = userMessage,
+                isUploading = false,
+                uploadStage = UploadStage.IDLE
+            )
+        }
+    }
+
+    private fun connectGated(
+        adapter: BluetoothAdapter,
+        remote: BluetoothDevice,
+        device: BleWatchDevice,
+        isRetry: Boolean
+    ) {
+        connectJob = scope.launch {
+            try {
+                delay(350)
+                if (!currentCoroutineContext().isActive || !userWantConnected) return@launch
+                val osGattConnected = isConnectedInOsGatt(device.address)
+                log(
+                    "Diagnostik HP/perangkat: ${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • " +
+                        "type=${deviceTypeLabel(remote.type)} bond=${bondStateLabel(remote.bondState)} osGattConnected=$osGattConnected retry=$isRetry " +
+                        "modelGerbang=$gatedModel rute=RFCOMM-dulu"
+                )
+                // RFCOMM secure saja, satu stage 20 detik. Tidak ada
+                // insecure, tidak ada fallback GATT alamat tersimpan,
+                // tidak ada TRANSPORT_AUTO untuk model gerbang.
+                val sdp = if (device.name.contains("HONOR", ignoreCase = true)) {
+                    HuaweiBleUUIDs.HONOR_SDP
+                } else {
+                    HuaweiBleUUIDs.HUAWEI_SDP
+                }
+                log(
+                    t(
+                        "Model ini memakai Bluetooth Classic RFCOMM (secure) ke ${device.name}...",
+                        "This model uses Bluetooth Classic RFCOMM (secure) to ${device.name}..."
+                    )
+                )
+                val opened = tryOpenRfcommGated(adapter, remote, sdp)
+                if (!currentCoroutineContext().isActive || !userWantConnected) return@launch
+                if (opened) {
+                    isUsingRfcomm = true
+                    _state.update { it.copy(mtuNegotiated = 517) }
+                    onChannelReady()
+                    return@launch
+                }
+                // BLE hanya reconnect kunci tersimpan (op=2) dari iklan
+                // yang benar-benar terlihat. Pairing pertama (op=1)
+                // tidak pernah lewat BLE untuk model gerbang.
+                if (!hasStoredPairingKey(device.address)) {
+                    failGatedConnect(
+                        t(
+                            "RFCOMM tidak dijawab dan belum ada kunci pairing tersimpan — pairing pertama model ini harus lewat Classic, bukan BLE.",
+                            "RFCOMM was not answered and there is no saved pairing key yet — first pairing for this model must use Classic, not BLE."
+                        ),
+                        gatedUnpairInstruction()
+                    )
+                    return@launch
+                }
+                log(
+                    t(
+                        "RFCOMM tidak dijawab, tetapi kunci pairing tersimpan ada — memindai iklan BLE 6 dtk untuk reconnect (op=2)...",
+                        "RFCOMM was not answered, but a saved pairing key exists — scanning 6s for the BLE advertisement to reconnect (op=2)..."
+                    )
+                )
+                val advertiser = findGatedAdvertiser(adapter, remote, device.name)
+                if (!currentCoroutineContext().isActive || !userWantConnected) return@launch
+                if (advertiser == null) {
+                    failGatedConnect(
+                        t(
+                            "Iklan BLE ${device.name} tidak terlihat dalam 6 dtk — tidak menghubungi alamat tersimpan yang diam.",
+                            "BLE advertisement for ${device.name} was not seen within 6s — not connecting to a silent saved address."
+                        ),
+                        gatedUnpairInstruction()
+                    )
+                    return@launch
+                }
+                gatedBleAttempt(device, advertiser, attempt = 1, autoConnect = false)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failGatedConnect(
+                    t(
+                        "Gagal memulai koneksi ke ${device.name}: ${e.message ?: e.javaClass.simpleName}",
+                        "Failed to start connecting to ${device.name}: ${e.message ?: e.javaClass.simpleName}"
+                    ),
+                    gatedUnpairInstruction()
+                )
+            }
+        }
+    }
+
+    private suspend fun tryOpenRfcommGated(
+        adapter: BluetoothAdapter,
+        remote: BluetoothDevice,
+        sdp: java.util.UUID
+    ): Boolean {
+        return try {
+            try {
+                if (adapter.isDiscovering) adapter.cancelDiscovery()
+            } catch (_: SecurityException) {
+            }
+            val socket = remote.createRfcommSocketToServiceRecord(sdp)
+            rfcommSocket = socket
+            val connected = CompletableDeferred<Unit>()
+            Thread {
+                try {
+                    socket.connect()
+                    connected.complete(Unit)
+                } catch (t: Throwable) {
+                    connected.completeExceptionally(t)
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            withTimeout(20_000L) { connected.await() }
+            if (socket.isConnected) {
+                log(t("Bluetooth Classic RFCOMM (secure) terhubung!", "Bluetooth Classic RFCOMM (secure) connected!"))
+                startRfcommReader(socket)
+                true
+            } else {
+                try { socket.close() } catch (_: Exception) {}
+                rfcommSocket = null
+                false
+            }
+        } catch (e: Exception) {
+            log(
+                t(
+                    "RFCOMM (secure, 20 dtk) gagal (${e.message ?: "timeout"})",
+                    "RFCOMM (secure, 20s) failed (${e.message ?: "timeout"})"
+                ),
+                isError = true
+            )
+            try { rfcommSocket?.close() } catch (_: Exception) {}
+            rfcommSocket = null
+            val cachedUuids = try { remote.uuids?.map { it.uuid.toString().take(8) } } catch (_: Exception) { null }
+            if (!cachedUuids.isNullOrEmpty()) {
+                val hasSdp = cachedUuids.any { it.equals(sdp.toString().take(8), ignoreCase = true) }
+                log(
+                    "SDP cache di HP: ${cachedUuids.joinToString(", ")} " +
+                        "(${if (hasSdp) "SDP Huawei ada" else "SDP Huawei TIDAK ditemukan"})"
+                )
+            }
+            false
+        }
+    }
+
+    /** Satu scan tanpa filter 6 detik; cocok alamat atau nama dasar. */
+    private suspend fun findGatedAdvertiser(
+        adapter: BluetoothAdapter,
+        fallbackDevice: BluetoothDevice,
+        targetName: String
+    ): BluetoothDevice? {
+        val scanner = adapter.bluetoothLeScanner ?: return null
+        val found = CompletableDeferred<BluetoothDevice>()
+        var seenCount = 0
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                seenCount++
+                val name = result.scanRecord?.deviceName
+                    ?: try { result.device.name } catch (_: SecurityException) { null }
+                val sameAddr = result.device.address.equals(fallbackDevice.address, ignoreCase = true)
+                if (sameAddr || GatedConnectionPolicy.advertisementMatches(name, targetName)) {
+                    cachedScannedDevices[result.device.address.uppercase(Locale.US)] =
+                        result.device to System.currentTimeMillis()
+                    if (!found.isCompleted) {
+                        log(
+                            t(
+                                "Iklan BLE ditemukan: ${name ?: result.device.address} (rssi=${result.rssi}).",
+                                "BLE advertisement found: ${name ?: result.device.address} (rssi=${result.rssi})."
+                            )
+                        )
+                        found.complete(result.device)
+                    }
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                if (!found.isCompleted) {
+                    log(
+                        t("Pindai iklan BLE gagal (kode=$errorCode).", "BLE advertisement scan failed (code=$errorCode)."),
+                        isError = true
+                    )
+                    found.completeExceptionally(IOException("scan failed $errorCode"))
+                }
+            }
+        }
+        return try {
+            scanner.startScan(
+                null,
+                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
+                cb
+            )
+            val matched = withTimeoutOrNull(6_000L) { found.await() }
+            try { scanner.stopScan(cb) } catch (_: Exception) {}
+            if (matched == null) {
+                log(
+                    t(
+                        "Iklan BLE $targetName tidak terlihat (tanpa-filter=$seenCount paket dalam 6 dtk).",
+                        "BLE advertisement for $targetName was not seen (unfiltered=$seenCount pkts in 6s)."
+                    ),
+                    isError = true
+                )
+            } else {
+                delay(250)
+            }
+            matched
+        } catch (_: Exception) {
+            try { scanner.stopScan(cb) } catch (_: Exception) {}
+            null
+        }
+    }
+
+    /**
+     * BLE model gerbang: direct connect dipotong 8 detik, maks dua
+     * kali, lalu satu autoConnect (20 detik). Selalu TRANSPORT_LE.
+     */
+    private fun gatedBleAttempt(
+        device: BleWatchDevice,
+        target: BluetoothDevice,
+        attempt: Int,
+        autoConnect: Boolean
+    ) {
+        gatedBlePhaseActive = true
+        gatedGattConnected = false
+        gatedBleAttemptCount = attempt
+        isUsingRfcomm = false
+        log(
+            t(
+                "Menghubungkan BLE GATT ke ${device.name} (percobaan $attempt${if (autoConnect) ", autoConnect" else ""}, TRANSPORT_LE)...",
+                "Connecting BLE GATT to ${device.name} (attempt $attempt${if (autoConnect) ", autoConnect" else ""}, TRANSPORT_LE)..."
+            )
+        )
+        connectStartedAtMs = System.currentTimeMillis()
+        discoveryStarted.set(false)
+        serviceRefreshTried.set(false)
+        val newGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            target.connectGatt(
+                context, autoConnect, gattCallback,
+                BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK, mainHandler
+            )
+        } else {
+            target.connectGatt(context, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        }
+        gatt = newGatt
+        if (newGatt == null) {
+            gatedBleNextAttempt(device, target, attempt, autoConnect, "connectGatt null")
+            return
+        }
+        val timeoutMs = if (autoConnect) 20_000L else 8_000L
+        gatedBleTimeoutJob?.cancel()
+        gatedBleTimeoutJob = scope.launch {
+            delay(timeoutMs)
+            if (gatt === newGatt && gatedBlePhaseActive && !gatedGattConnected && userWantConnected) {
+                log(
+                    t(
+                        "BLE percobaan $attempt tidak tersambung dalam ${timeoutMs / 1000} dtk — memotong percobaan ini.",
+                        "BLE attempt $attempt did not connect within ${timeoutMs / 1000}s — cutting this attempt."
+                    ),
+                    isError = true
+                )
+                gatt = null
+                try {
+                    newGatt.disconnect()
+                    newGatt.close()
+                } catch (_: Exception) {
+                }
+                gatedBleNextAttempt(device, target, attempt, autoConnect, "timeout")
+            }
+        }
+    }
+
+    private fun gatedBleNextAttempt(
+        device: BleWatchDevice,
+        target: BluetoothDevice,
+        attempt: Int,
+        autoConnect: Boolean,
+        reason: String
+    ) {
+        if (!userWantConnected) {
+            gatedBlePhaseActive = false
+            return
+        }
+        when {
+            attempt < 2 -> gatedBleAttempt(device, target, attempt + 1, autoConnect = false)
+            !autoConnect -> gatedBleAttempt(device, target, attempt + 1, autoConnect = true)
+            else -> failGatedConnect(
+                t(
+                    "BLE ${device.name} tetap tidak tersambung sesudah 2x direct connect + 1x autoConnect ($reason).",
+                    "BLE for ${device.name} still did not connect after 2 direct connects + 1 autoConnect ($reason)."
+                ),
+                gatedUnpairInstruction()
+            )
         }
     }
 
@@ -1058,7 +1406,11 @@ class HuaweiBleClient(private val context: Context) {
         cancelPendingOperations(t("Koneksi Bluetooth diputus", "Bluetooth connection closed"))
         parser.reset()
         writeQueue.clear()
-        isWriting.set(false)
+        writeGate.release()
+        gatedBlePhaseActive = false
+        gatedGattConnected = false
+        gatedBleTimeoutJob?.cancel()
+        gatedBleTimeoutJob = null
         isUsingRfcomm = false
         rfcommReadJob?.cancel()
         rfcommReadJob = null
@@ -1269,6 +1621,12 @@ class HuaweiBleClient(private val context: Context) {
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                if (isGatedSession) {
+                    gatedGattConnected = true
+                    gatedBlePhaseActive = false
+                    gatedBleTimeoutJob?.cancel()
+                    gatedBleTimeoutJob = null
+                }
                 cancelGattJobs()
                 val elapsed = if (connectStartedAtMs > 0L) System.currentTimeMillis() - connectStartedAtMs else -1L
                 log(
@@ -1321,6 +1679,51 @@ class HuaweiBleClient(private val context: Context) {
                 isPaired = false
                 sessionKey = null
                 val retryTarget = lastConnectDevice
+                if (isGatedSession && gatedBlePhaseActive && !gatedGattConnected && retryTarget != null) {
+                    // Percobaan BLE gerbang gagal sebelum tersambung:
+                    // lanjut urutan 8 dtk x2 lalu autoConnect, tanpa
+                    // TRANSPORT_AUTO dan tanpa mengulang 30 detik.
+                    gatedBleTimeoutJob?.cancel()
+                    gatedBleTimeoutJob = null
+                    val target = try {
+                        bluetoothAdapter?.getRemoteDevice(gatt.device.address)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    this@HuaweiBleClient.gatt = null
+                    try { gatt.close() } catch (_: Exception) {}
+                    if (target != null) {
+                        // Nomor percobaan diturunkan dari log fase: direct
+                        // pertama gagal -> direct kedua -> autoConnect.
+                        when {
+                            gatedBleAttemptCount < 2 ->
+                                gatedBleAttempt(retryTarget, target, gatedBleAttemptCount + 1, autoConnect = false)
+                            gatedBleAttemptCount == 2 ->
+                                gatedBleAttempt(retryTarget, target, 3, autoConnect = true)
+                            else -> failGatedConnect(
+                                t(
+                                    "BLE ${retryTarget.name} tetap tidak tersambung (status=$status).",
+                                    "BLE for ${retryTarget.name} still did not connect (status=$status)."
+                                ),
+                                gatedUnpairInstruction()
+                            )
+                        }
+                    } else {
+                        failGatedConnect(
+                            t("BLE terputus (status=$status).", "BLE disconnected (status=$status)."),
+                            gatedUnpairInstruction()
+                        )
+                    }
+                    return
+                }
+                if (isGatedSession && status != 0 && pairingJob?.isActive != true) {
+                    gatedBlePhaseActive = false
+                    failGatedConnect(
+                        t("GATT model gerbang terputus (status=$status).", "Gated-model GATT disconnected (status=$status)."),
+                        gatedUnpairInstruction()
+                    )
+                    return
+                }
                 if ((status == 133 || status == 147) && retryTarget != null && !retriedGatt133) {
                     retriedGatt133 = true
                     val isBand = isLikelyBleOnlyBand(retryTarget.name)
@@ -1409,6 +1812,15 @@ class HuaweiBleClient(private val context: Context) {
                     "MTU negotiated: $mtu bytes (status=$status, effective=$effectiveMtu bytes)"
                 )
             )
+            if (isGatedSession && status != BluetoothGatt.GATT_SUCCESS) {
+                log(
+                    t(
+                        "Status MTU tidak sukses (status=$status) — MTU dianggap 23 byte, payload write dibatasi 20 byte.",
+                        "MTU status was not successful (status=$status) — treating MTU as 23 bytes, write payload capped at 20 bytes."
+                    ),
+                    isError = true
+                )
+            }
             _state.update { it.copy(mtuNegotiated = effectiveMtu) }
             startServiceDiscovery(gatt, "onMtuChanged")
         }
@@ -1513,7 +1925,10 @@ class HuaweiBleClient(private val context: Context) {
             if (gatt !== this@HuaweiBleClient.gatt) return
             writeTimeoutJob?.cancel()
             writeTimeoutJob = null
-            isWriting.set(false)
+            writeGate.release()
+            if (isGatedSession) {
+                log("TX BLE selesai: ${currentWriteSize}B status=$status")
+            }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 log("Write FE01 error status=$status", isError = true)
             }
@@ -1525,7 +1940,7 @@ class HuaweiBleClient(private val context: Context) {
             if (gatt !== this@HuaweiBleClient.gatt) return
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
-            handleIncomingBytes(value)
+            handleIncomingBytes(value, characteristic.uuid.toString().take(8))
         }
 
         override fun onCharacteristicChanged(
@@ -1534,7 +1949,7 @@ class HuaweiBleClient(private val context: Context) {
             value: ByteArray
         ) {
             if (gatt !== this@HuaweiBleClient.gatt) return
-            handleIncomingBytes(value)
+            handleIncomingBytes(value, characteristic.uuid.toString().take(8))
         }
     }
 
@@ -1581,6 +1996,7 @@ class HuaweiBleClient(private val context: Context) {
                 try {
                     val out = socket.outputStream
                     for (frame in frames) {
+                        if (isGatedSession) log("TX RFCOMM: ${frame.size}B")
                         out.write(frame)
                         out.flush()
                         if (interChunkDelayMs > 0L) {
@@ -1614,18 +2030,33 @@ class HuaweiBleClient(private val context: Context) {
     private fun drainWriteQueue() {
         val g = gatt ?: return
         val wc = writeChar ?: return
-        if (!isWriting.compareAndSet(false, true)) return
+        if (!writeGate.tryAcquire()) return
         val next = writeQueue.poll()
         if (next == null) {
-            isWriting.set(false)
+            writeGate.release()
             return
         }
+        currentWriteSize = next.size
         val writeType = if (wc.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) {
             BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         } else {
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         }
-        val started = try {
+        if (isGatedSession) {
+            log("TX BLE mulai: ${next.size}B writeType=$writeType mtu=${_state.value.mtuNegotiated}")
+        }
+        // Exception apa pun dari stack melepas gerbang (dulu hanya
+        // IllegalArgumentException yang ditangkap; exception lain
+        // mengunci antrean diam-diam). Jalur sukses tidak berubah.
+        val started = writeGate.runStartAttempt(onError = { e ->
+            log(
+                t(
+                    "Frame BLE ditolak stack Android (${next.size}B, MTU=${_state.value.mtuNegotiated}): ${e.message}",
+                    "BLE frame rejected by Android stack (${next.size}B, MTU=${_state.value.mtuNegotiated}): ${e.message}"
+                ),
+                isError = true
+            )
+        }) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 g.writeCharacteristic(wc, next, writeType) == android.bluetooth.BluetoothStatusCodes.SUCCESS
             } else {
@@ -1635,18 +2066,8 @@ class HuaweiBleClient(private val context: Context) {
                 @Suppress("DEPRECATION")
                 g.writeCharacteristic(wc)
             }
-        } catch (e: IllegalArgumentException) {
-            log(
-                t(
-                    "Frame BLE ditolak stack Android (${next.size}B, MTU=${_state.value.mtuNegotiated}): ${e.message}",
-                    "BLE frame rejected by Android stack (${next.size}B, MTU=${_state.value.mtuNegotiated}): ${e.message}"
-                ),
-                isError = true
-            )
-            false
         }
         if (!started) {
-            isWriting.set(false)
             log(
                 t("Gagal mengirim frame BLE (${next.size}B)", "Failed to send BLE frame (${next.size}B)"),
                 isError = true
@@ -1657,7 +2078,7 @@ class HuaweiBleClient(private val context: Context) {
         writeTimeoutJob?.cancel()
         writeTimeoutJob = scope.launch {
             delay(10_000L)
-            if (g === this@HuaweiBleClient.gatt && isWriting.compareAndSet(true, false)) {
+            if (g === this@HuaweiBleClient.gatt && writeGate.releaseIfBusy()) {
                 log(
                     t(
                         "Timeout 10 dtk menunggu onCharacteristicWrite (${next.size}B) — melepas antrean tulis.",
@@ -1671,7 +2092,11 @@ class HuaweiBleClient(private val context: Context) {
     }
 
     private fun maxBleAttributePayload(): Int =
-        minOf((_state.value.mtuNegotiated - 3).coerceAtLeast(20), 512)
+        if (isGatedSession) {
+            GatedConnectionPolicy.blePayloadLimit(linkInfo?.mtu, _state.value.mtuNegotiated)
+        } else {
+            minOf((_state.value.mtuNegotiated - 3).coerceAtLeast(20), 512)
+        }
 
     private fun effectiveSliceSize(): Int {
         // Reserve 8 bytes for 0x5A framing/CRC so each BLE write stays <= max attribute length.
@@ -1752,7 +2177,25 @@ class HuaweiBleClient(private val context: Context) {
         }
     }
 
-    private fun handleIncomingBytes(raw: ByteArray) {
+    private fun handleIncomingBytes(raw: ByteArray, sourceUuid: String = "RFCOMM") {
+        if (isGatedSession) {
+            val head = raw.take(2).joinToString("") { "%02X".format(it) }
+            log("RX $sourceUuid: ${raw.size}B awal=0x$head")
+            if (!isUsingRfcomm && GatedConnectionPolicy.isHealthGroupTail(raw)) {
+                // Kepala frame op=1 dibuang stack Android (>512B);
+                // mengulang op=1 lewat BLE menghasilkan ekor yang sama.
+                gatedHealthGroupTailSeen = true
+                val msg = t(
+                    "Balasan pairing pertama (HiChain op=1) terpotong batas notifikasi BLE Android: kepala frame dibuang sistem, hanya ekor ${raw.size}B yang tiba. Pairing pertama model ini harus lewat Bluetooth Classic. " +
+                        gatedUnpairInstruction(),
+                    "The first-pairing reply (HiChain op=1) was cut by the Android BLE notification limit: the system discarded the frame head and only a ${raw.size}B tail arrived. First pairing for this model must use Bluetooth Classic. " +
+                        gatedUnpairInstruction()
+                )
+                log(msg, isError = true)
+                cancelPendingOperations(msg)
+                return
+            }
+        }
         for (res in parser.feed(raw)) {
             res.onSuccess { pkt -> onPacketReceived(pkt) }
                 .onFailure { err -> log("Packet error: ${err.message}", isError = true) }
@@ -1980,8 +2423,11 @@ class HuaweiBleClient(private val context: Context) {
             } catch (e: Exception) {
                 if (recoverPairingFailure(address, e)) return@launch
                 val detail = e.message ?: e.javaClass.simpleName
-                val human = if (detail.contains("Paksa Berhenti") || detail.contains("Force Stop")) detail
-                else "$detail ${PairingDiagnostics.checklist(uiLanguageCode)}"
+                val human = when {
+                    detail.contains("Paksa Berhenti") || detail.contains("Force Stop") -> detail
+                    isGatedSession -> "$detail ${gatedUnpairInstruction()}"
+                    else -> "$detail ${PairingDiagnostics.checklist(uiLanguageCode)}"
+                }
                 log(t("Pairing gagal: $human", "Pairing failed: $human"), isError = true)
                 _state.update {
                     it.copy(
@@ -2001,6 +2447,9 @@ class HuaweiBleClient(private val context: Context) {
      * pemanggil menampilkan checklist + dialog rebind jalan terakhir.
      */
     private suspend fun recoverPairingFailure(address: String, e: Exception): Boolean {
+        // Ekor health_group: op=1 BLE tidak boleh diulang dan kunci
+        // tidak boleh dihapus; pesan unpair/Classic sudah ditampilkan.
+        if (isGatedSession && gatedHealthGroupTailSeen) return false
         if (!userWantConnected || _state.value.rebindConfirmationRequired) return false
         val device = lastConnectDevice ?: return false
         if (lastAttemptUsedSavedKey) savedKeyAttempts++
@@ -2021,6 +2470,22 @@ class HuaweiBleClient(private val context: Context) {
             ),
             isError = true
         )
+        // Model gerbang: gagal transport (timeout/putus) tidak pernah
+        // menghapus kunci pairing. Pairing segar hanya bila kunci
+        // terbukti ditolak jam.
+        if (isGatedSession &&
+            action == ReconnectRecoveryPolicy.Action.FRESH_PAIRING &&
+            failure != ReconnectRecoveryPolicy.Failure.KEY_REJECTED
+        ) {
+            log(
+                t(
+                    "Kunci pairing dipertahankan: kegagalan ini soal transport, bukan kunci ditolak.",
+                    "Pairing key kept: this failure is about transport, not a rejected key."
+                ),
+                isError = true
+            )
+            return false
+        }
         when (action) {
             ReconnectRecoveryPolicy.Action.GIVE_UP -> {
                 // Pairing segar pun gagal: dialog rebind jalan terakhir.
@@ -2081,6 +2546,19 @@ class HuaweiBleClient(private val context: Context) {
 
     private suspend fun pairHiChainIso(address: String, link: LinkInfo, deviceId: ByteArray) {
         var authToken = secureStore.getString(SecureStore.authTokenKey(address), null)?.hexToBytesOrNull()
+        if (isGatedSession && !isUsingRfcomm && authToken == null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
+            // Balasan op=1 ±835B dibuang sebagian oleh stack Android
+            // 14+ di BLE; jangan mulai PIN/op=1 di jalur ini.
+            gatedHealthGroupTailSeen = true
+            error(
+                t(
+                    "Pairing pertama model ini tidak bisa lewat BLE di Android 14+ (balasan HiChain op=1 terpotong batas notifikasi). Hubungkan lewat Bluetooth Classic. ",
+                    "First pairing for this model cannot use BLE on Android 14+ (the HiChain op=1 reply is cut by the notification limit). Connect via Bluetooth Classic. "
+                ) + gatedUnpairInstruction()
+            )
+        }
         val usedSavedToken = authToken != null
         lastAttemptUsedSavedKey = usedSavedToken
         if (authToken == null) {
