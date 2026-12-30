@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4 — Connecting Hotfix & Account ID UX Improvements
+- Fixed a `v1.0.3` regression in `connect()` where `disconnect()` reset `userWantConnected` and `lastConnectDevice` after they were set, causing `connectJob` to exit silently and leave the UI stuck on `Connecting...`.
+- Added explicit `FAILED` handling for missing Bluetooth adapters, invalid MAC addresses, and unexpected exceptions inside `connectJob`.
+- Made `AccountIdGuideDialog` vertically scrollable so the manual Account ID input field is never clipped on phone screens, and removed a redundant `supportingText` branch.
+- Added clear **"Find Device"** sign-in guidance in `HuaweiIdWebActivity` (expanded to 4 lines), the manual **Get ID** message, and `AccountIdGuideDialog`.
+- Moved the Huawei Account ID card above the **Connect / Find Watch** buttons in Step 1 and updated remaining `17-digit` labels to `15–20 digits`.
+
 ## 1.0.3 — GATT State Machine Hardening, 2-Phase Scan & Diagnostics UI
 - Cancelled overlapping `connectJob` attempts during new `connect()`, `disconnect()`, and `startScan()` calls to prevent concurrent `connectGatt()` collisions.
 - Fixed retry scan logic and upgraded BLE advertisement lookup to a 2-phase scan (2.5s filtered, then 3.5s unfiltered fallback) with RSSI, `fe86`, and packet-count diagnostics.

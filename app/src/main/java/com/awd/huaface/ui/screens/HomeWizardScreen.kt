@@ -489,6 +489,86 @@ fun HomeWizardScreen(
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
+                if (!isPaired) {
+                    val hasId = bleState.huaweiAccountId.isNotBlank()
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                hasId -> SuccessGreen.copy(alpha = 0.45f)
+                                state.selectedModel.needsAccountIdHint -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                else -> MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAccountIdCard = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Icon(
+                                Icons.Rounded.Key,
+                                contentDescription = null,
+                                tint = if (hasId) SuccessGreen else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (hasId) {
+                                        com.awd.huaface.ui.i18n.tr(
+                                            "Account ID Tersimpan",
+                                            "Account ID Saved"
+                                        )
+                                    } else {
+                                        com.awd.huaface.ui.i18n.tr(
+                                            "Tambahkan Huawei Account ID",
+                                            "Add Huawei Account ID"
+                                        )
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (hasId) SuccessGreen else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (hasId) {
+                                        tr(
+                                            "${bleState.huaweiAccountId.take(4)}••••• (${bleState.huaweiAccountId.length} digit)",
+                                            "${bleState.huaweiAccountId.take(4)}••••• (${bleState.huaweiAccountId.length} digits)"
+                                        )
+                                    } else if (state.selectedModel.needsAccountIdHint) {
+                                        com.awd.huaface.ui.i18n.tr(
+                                            "Disarankan untuk ${state.selectedModel.shortLabel} • Ketuk untuk panduan (15–20 digit)",
+                                            "Recommended for ${state.selectedModel.shortLabel} • Tap for guide (15–20 digits)"
+                                        )
+                                    } else {
+                                        com.awd.huaface.ui.i18n.tr(
+                                            "Opsional • Ketuk untuk panduan",
+                                            "Optional • Tap for guide"
+                                        )
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (hasId) {
+                                    com.awd.huaface.ui.i18n.tr("Ubah", "Edit")
+                                } else {
+                                    com.awd.huaface.ui.i18n.tr("Atur", "Set up")
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
                 if (bleState.connectedAddress == null && bleState.lastDeviceAddress != null) {
                     Button(
                         onClick = {
@@ -601,86 +681,6 @@ fun HomeWizardScreen(
                                 ),
                                 style = MaterialTheme.typography.labelMedium
                             )
-                    }
-                }
-
-                if (!isPaired) {
-                    val hasId = bleState.huaweiAccountId.isNotBlank()
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.background,
-                        border = BorderStroke(
-                            1.dp,
-                            when {
-                                hasId -> SuccessGreen.copy(alpha = 0.45f)
-                                state.selectedModel.needsAccountIdHint -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                                else -> MaterialTheme.colorScheme.outlineVariant
-                            }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showAccountIdCard = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Icon(
-                                Icons.Rounded.Key,
-                                contentDescription = null,
-                                tint = if (hasId) SuccessGreen else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (hasId) {
-                                        com.awd.huaface.ui.i18n.tr(
-                                            "Account ID Tersimpan",
-                                            "Account ID Saved"
-                                        )
-                                    } else {
-                                        com.awd.huaface.ui.i18n.tr(
-                                            "Tambahkan Huawei Account ID",
-                                            "Add Huawei Account ID"
-                                        )
-                                    },
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (hasId) SuccessGreen else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (hasId) {
-                                        tr(
-                                            "${bleState.huaweiAccountId.take(4)}••••• (${bleState.huaweiAccountId.length} digit)",
-                                            "${bleState.huaweiAccountId.take(4)}••••• (${bleState.huaweiAccountId.length} digits)"
-                                        )
-                                    } else if (state.selectedModel.needsAccountIdHint) {
-                                        com.awd.huaface.ui.i18n.tr(
-                                            "Disarankan untuk ${state.selectedModel.shortLabel} • Ketuk untuk panduan 17 digit",
-                                            "Recommended for ${state.selectedModel.shortLabel} • Tap for 17-digit guide"
-                                        )
-                                    } else {
-                                        com.awd.huaface.ui.i18n.tr(
-                                            "Opsional • Ketuk untuk panduan",
-                                            "Optional • Tap for guide"
-                                        )
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (hasId) {
-                                    com.awd.huaface.ui.i18n.tr("Ubah", "Edit")
-                                } else {
-                                    com.awd.huaface.ui.i18n.tr("Atur", "Set up")
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
                     }
                 }
 
@@ -1704,12 +1704,12 @@ private fun UploadResultCard(
             "Reading back the watchface list on the watch shows the new face is listed. Check the watch screen visually; if it is not active yet, activate it from the watchface list on the watch."
         )
         UploadStage.DONE_CONFIRMED_ONLY -> tr(
-            "Jam mengonfirmasi transfer, tetapi baca-ulang daftar jam belum menunjukkan watchface baru. Langkah berikutnya: cek daftar watchface di jam, periksa Account ID (17 digit), lalu coba lagi atau gunakan mode Timpa pada watchface gratis dari Huawei Health.",
-            "The watch confirmed the transfer, but reading back the watch list does not show the new watchface yet. Next steps: check the watchface list on the watch, verify your Account ID (17 digits), then try again or use Overwrite on a free Huawei Health watchface."
+            "Jam mengonfirmasi transfer, tetapi baca-ulang daftar jam belum menunjukkan watchface baru. Langkah berikutnya: cek daftar watchface di jam, periksa Account ID (15–20 digit), lalu coba lagi atau gunakan mode Timpa pada watchface gratis dari Huawei Health.",
+            "The watch confirmed the transfer, but reading back the watch list does not show the new watchface yet. Next steps: check the watchface list on the watch, verify your Account ID (15–20 digits), then try again or use Overwrite on a free Huawei Health watchface."
         )
         UploadStage.DONE_UNVERIFIED -> tr(
-            "Terkirim, tapi jam belum mengonfirmasi \u2014 kemungkinan ditolak firmware. Langkah berikutnya: cek layar dan daftar watchface di jam, periksa Account ID (17 digit), lalu coba lagi atau gunakan mode Timpa.",
-            "Sent, but the watch has not confirmed it \u2014 the firmware may have rejected it. Next steps: check the watch screen and watchface list, verify your Account ID (17 digits), then try again or use Overwrite mode."
+            "Terkirim, tapi jam belum mengonfirmasi \u2014 kemungkinan ditolak firmware. Langkah berikutnya: cek layar dan daftar watchface di jam, periksa Account ID (15–20 digit), lalu coba lagi atau gunakan mode Timpa.",
+            "Sent, but the watch has not confirmed it \u2014 the firmware may have rejected it. Next steps: check the watch screen and watchface list, verify your Account ID (15–20 digits), then try again or use Overwrite mode."
         )
         else -> errorMessage ?: tr(
             "Pemasangan berhenti sebelum ada konfirmasi keberhasilan dari jam. Cek koneksi dan Account ID, lalu coba lagi.",

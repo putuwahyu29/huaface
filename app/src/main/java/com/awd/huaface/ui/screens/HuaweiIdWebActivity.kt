@@ -125,14 +125,14 @@ class HuaweiIdWebActivity : Activity() {
 
         statusText = TextView(this).apply {
             text = tr(appLanguage,
-                "Login di halaman resmi Huawei; sesi dihapus setelah ID didapat.",
-                "Sign in on Huawei's official page; your session is erased afterwards."
+                "Jika menu Huawei Mobile Cloud muncul, ketuk \"Find Device\" untuk login. Setelah masuk, Account ID diambil otomatis (sesi dihapus setelah selesai).",
+                "If the Huawei Mobile Cloud menu appears, tap \"Find Device\" to sign in. Once signed in, your Account ID is retrieved automatically (session erased afterwards)."
             )
             textSize = 13f
-            maxLines = 2
+            maxLines = 4
             ellipsize = TextUtils.TruncateAt.END
-            setTextColor(Color.parseColor("#AAB4C0"))
-            setPadding(dp(20), 0, dp(20), dp(8))
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(dp(20), dp(2), dp(20), dp(10))
         }
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = true
@@ -452,8 +452,8 @@ class HuaweiIdWebActivity : Activity() {
             if (manual) {
                 statusText.maxLines = 4
                 statusText.text = tr(appLanguage,
-                    "Account ID belum terdeteksi. Selesaikan login sampai masuk ke cloud.huawei.com, lalu ketuk Ambil ID lagi.",
-                    "Account ID not detected yet. Finish signing in to cloud.huawei.com, then tap Get ID again."
+                    "Account ID belum terdeteksi. Ketuk \"Find Device\" jika menu muncul, selesaikan login sampai masuk ke cloud.huawei.com, lalu ketuk Ambil ID lagi.",
+                    "Account ID not detected yet. Tap \"Find Device\" if the menu appears, finish signing in to cloud.huawei.com, then tap Get ID again."
                 )
             }
             return

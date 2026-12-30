@@ -696,22 +696,36 @@ class HuaweiBleClient(private val context: Context) {
         stopScan()
         connectJob?.cancel()
         connectJob = null
+        disconnect(keepLastDevice = isRetry)
+        val adapter = bluetoothAdapter ?: run {
+            val msg = t(
+                "Bluetooth tidak tersedia di perangkat ini.",
+                "Bluetooth is unavailable on this device."
+            )
+            log(msg, isError = true)
+            _state.update { it.copy(connectedAddress = null, stage = BlePairingStage.FAILED, statusNote = msg) }
+            return
+        }
+        val remote = try {
+            adapter.getRemoteDevice(device.address)
+        } catch (e: Exception) {
+            val msg = t("Alamat MAC tidak valid: ${e.message}", "Invalid MAC address: ${e.message}")
+            log(msg, isError = true)
+            _state.update { it.copy(connectedAddress = null, stage = BlePairingStage.FAILED, statusNote = msg) }
+            return
+        }
         if (!isRetry) {
-            // Satu ketukan Hubungkan memulai sesi pemulihan baru.
+            // Satu ketukan Hubungkan memulai sesi pemulihan baru —
+            // wajib diset SESUDAH disconnect() agar tidak ikut terhapus.
             userWantConnected = true
             lastConnectDevice = device
             retriedGatt133 = false
             savedKeyAttempts = 0
             freshPairingTried = false
             channelReconnects = 0
-        }
-        disconnect(keepLastDevice = isRetry)
-        val adapter = bluetoothAdapter ?: return
-        val remote = try {
-            adapter.getRemoteDevice(device.address)
-        } catch (e: Exception) {
-            log(t("Alamat MAC tidak valid: ${e.message}", "Invalid MAC address: ${e.message}"), isError = true)
-            return
+        } else {
+            userWantConnected = true
+            if (lastConnectDevice == null) lastConnectDevice = device
         }
         _state.update {
             it.copy(
@@ -736,14 +750,15 @@ class HuaweiBleClient(private val context: Context) {
         val isBleOnlyBand = isLikelyBleOnlyBand(device.name) || remote.type == BluetoothDevice.DEVICE_TYPE_LE
         val tryClassicFirst = !isRetry && !isBleOnlyBand && remote.bondState == BluetoothDevice.BOND_BONDED
         connectJob = scope.launch {
-            delay(350)
-            if (!currentCoroutineContext().isActive || !userWantConnected) return@launch
+            try {
+                delay(350)
+                if (!currentCoroutineContext().isActive || !userWantConnected) return@launch
 
-            val osGattConnected = isConnectedInOsGatt(device.address)
-            log(
-                "Diagnostik HP/perangkat: ${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • " +
-                    "type=${deviceTypeLabel(remote.type)} bond=${bondStateLabel(remote.bondState)} osGattConnected=$osGattConnected retry=$isRetry"
-            )
+                val osGattConnected = isConnectedInOsGatt(device.address)
+                log(
+                    "Diagnostik HP/perangkat: ${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • " +
+                        "type=${deviceTypeLabel(remote.type)} bond=${bondStateLabel(remote.bondState)} osGattConnected=$osGattConnected retry=$isRetry"
+                )
             if (osGattConnected) {
                 log(
                     t(
@@ -830,10 +845,20 @@ class HuaweiBleClient(private val context: Context) {
             } else {
                 leTarget.connectGatt(context, false, gattCallback, transport)
             }
-            if (gatt == null) {
+                if (gatt == null) {
+                    val msg = t(
+                        "Gagal memulai koneksi BLE GATT (connectGatt null). Pastikan Bluetooth aktif lalu coba lagi. Tidak perlu Reset Kunci Pairing.",
+                        "Failed to start BLE GATT connection (connectGatt returned null). Make sure Bluetooth is enabled and try again. No need to Reset Pairing Key."
+                    )
+                    log(msg, isError = true)
+                    _state.update { it.copy(connectedAddress = null, stage = BlePairingStage.FAILED, statusNote = msg) }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 val msg = t(
-                    "Gagal memulai koneksi BLE GATT (connectGatt null). Pastikan Bluetooth aktif lalu coba lagi. Tidak perlu Reset Kunci Pairing.",
-                    "Failed to start BLE GATT connection (connectGatt returned null). Make sure Bluetooth is enabled and try again. No need to Reset Pairing Key."
+                    "Gagal memulai koneksi ke ${device.name}: ${e.message ?: e.javaClass.simpleName}. Tidak perlu Reset Kunci Pairing.",
+                    "Failed to start connecting to ${device.name}: ${e.message ?: e.javaClass.simpleName}. No need to Reset Pairing Key."
                 )
                 log(msg, isError = true)
                 _state.update { it.copy(connectedAddress = null, stage = BlePairingStage.FAILED, statusNote = msg) }

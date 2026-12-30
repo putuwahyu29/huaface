@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -134,7 +136,12 @@ fun AccountIdGuideDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = if (selectedModel.needsAccountIdHint) {
                         tr(
@@ -177,8 +184,8 @@ fun AccountIdGuideDialog(
                 }
                 Text(
                     tr(
-                        "Membuka halaman resmi cloud.huawei.com di jendela terisolasi. Password hanya dimasukkan di halaman Huawei, sesi login dihapus setelah ID didapat, dan ID tersimpan terenkripsi di HP ini.",
-                        "Opens the official cloud.huawei.com page in an isolated window. Your password is entered only on Huawei's page, the session is erased after the ID is retrieved, and the ID is stored encrypted on this phone."
+                        "Membuka halaman resmi cloud.huawei.com di jendela terisolasi. Jika muncul menu Huawei Mobile Cloud, ketuk \"Find Device\" untuk login. Password hanya dimasukkan di halaman Huawei, sesi dihapus setelah ID didapat, dan ID tersimpan terenkripsi di HP ini.",
+                        "Opens the official cloud.huawei.com page in an isolated window. If the Huawei Mobile Cloud menu appears, tap \"Find Device\" to sign in. Your password is entered only on Huawei's page, the session is erased after the ID is retrieved, and the ID is stored encrypted on this phone."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -300,21 +307,6 @@ fun AccountIdGuideDialog(
                                 Text(
                                     tr("Format benar (${digitsOnly.length} digit)", "Valid format (${digitsOnly.length} digits)"),
                                     color = SuccessGreen
-                                )
-                            } else if (isValidLength) {
-                                Icon(
-                                    Icons.Rounded.WarningAmber,
-                                    contentDescription = null,
-                                    tint = AmberSecondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    tr(
-                                        "${digitsOnly.length} digit \u2014 Account ID Huawei umumnya 15–20 digit, periksa lagi",
-                                        "${digitsOnly.length} digits \u2014 a Huawei Account ID is usually 15–20 digits, please double-check"
-                                    ),
-                                    color = AmberSecondary
                                 )
                             } else {
                                 Text(
