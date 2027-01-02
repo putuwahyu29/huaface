@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.7] - 2027-01-02
+
+### Security, Standards & Hygiene
+- Added `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `.github/dependabot.yml`, `.github/pull_request_template.md`, and issue templates.
+- Bumped version to `1.0.7` (`versionCode` 8).
+
 ## 1.0.6 — Gated Connection Fix for GT 6/GT 7 & Band 11/11 Pro
 - Models that already work (including Watch GT 5 and Band 10) keep the exact v1.0.5 connection path. The new routing applies only to Watch GT 6/GT 6 Pro, Watch GT 7/GT 7 Pro, Band 11, and Band 11 Pro.
 - Gated models connect via Bluetooth Classic RFCOMM (secure, 20s) first. First pairing no longer uses BLE, whose Android 14+ notification limit discards the head of the HiChain op=1 reply; BLE is only a saved-key reconnect from a visible advertisement (6s scan, 8s direct connect ×2, then one autoConnect, always `TRANSPORT_LE`).
